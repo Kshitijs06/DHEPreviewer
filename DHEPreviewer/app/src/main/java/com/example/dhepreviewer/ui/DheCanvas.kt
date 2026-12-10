@@ -1,0 +1,220 @@
+package com.example.dhepreviewer.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.dhepreviewer.model.DheDesign
+import com.example.dhepreviewer.model.StitchType
+import com.example.dhepreviewer.ui.theme.DheColors
+
+internal data class ColorPathBatch(
+    val color: Color,
+    val path: Path
+)
+
+internal data class DesignRenderCache(
+    val stitchBatches: List<ColorPathBatch>,
+    val jumpPath: Path,
+    val sequinCenters: List<Offset>
+)
+
+@Composable
+internal fun DheStitchCanvas(
+    design: DheDesign?,
+    scale: Float,
+    panOffset: Offset,
+    showJumps: Boolean,
+    showSequins: Boolean,
+    progress: Float,
+    onTransform: (panDelta: Offset, zoomFactor: Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier.pointerInput(Unit) {
+            detectTransformGestures { _, pan, zoom, _ ->
+                onTransform(pan, zoom)
+            }
+        },
+        contentAlignment = Alignment.Center
+    ) {
+        if (design == null) {
+            Text(
+                text = "Tap 'Open .dhe' to preview an embroidery file",
+                color = Color.Gray
+            )
+        } else if (!design.isCoordinateDecoderReady || design.stitches.isEmpty()) {
+            Surface(
+                color = DheColors.PanelSurface,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.padding(24.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Header & Palette Verified (${design.colorCount} colors) — Coordinate decoder awaiting 10×10mm calibration sample",
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = "Header extents: ${design.headerWidthUnits} × ${design.headerHeightUnits} units  •  Payload: ${design.streamByteLength} bytes @ 0x${design.streamStartOffset.toString(16).uppercase()}",
+                        color = DheColors.SubtitleText,
+                        fontSize = 12.sp,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+        } else {
+            val maxIdx = (design.stitches.size * progress)
+                .toInt()
+                .coerceIn(0, design.stitches.size)
+
+            val renderCache = remember(design, maxIdx) {
+                buildRenderCache(design, maxIdx)
+            }
+
+            val jumpStroke = remember {
+                Stroke(
+                    width = 0.2f,
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(0.8f, 0.8f))
+                )
+            }
+            val sequinStroke = remember { Stroke(width = 0.25f) }
+
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val canvasCenterX = size.width / 2f
+                val canvasCenterY = size.height / 2f
+
+                val w = design.bounds.widthMm.coerceAtLeast(10f)
+                val h = design.bounds.heightMm.coerceAtLeast(10f)
+                val baseFit = minOf((size.width * 0.8f) / w, (size.height * 0.8f) / h)
+                val effectiveScale = baseFit * (scale / 4f)
+                val minVisibleWorldWidth = if (effectiveScale > 0f) 1.25f / effectiveScale else 0.35f
+                val isZoomedOut = effectiveScale < 1f
+                val stitchStroke = Stroke(
+                    width = maxOf(0.35f, minVisibleWorldWidth),
+                    cap = if (isZoomedOut) StrokeCap.Butt else StrokeCap.Round,
+                    join = if (isZoomedOut) StrokeJoin.Bevel else StrokeJoin.Round
+                )
+
+                withTransform({
+                    translate(
+                        left = canvasCenterX + panOffset.x - design.bounds.centerX * effectiveScale,
+                        top = canvasCenterY + panOffset.y - design.bounds.centerY * effectiveScale
+                    )
+                    scale(effectiveScale, effectiveScale, pivot = Offset.Zero)
+                }) {
+                    for (batch in renderCache.stitchBatches) {
+                        drawPath(
+                            path = batch.path,
+                            color = batch.color,
+                            style = stitchStroke
+                        )
+                    }
+
+                    if (showJumps) {
+                        drawPath(
+                            path = renderCache.jumpPath,
+                            color = Color.White.copy(alpha = 0.25f),
+                            style = jumpStroke
+                        )
+                    }
+
+                    if (showSequins) {
+                        for (center in renderCache.sequinCenters) {
+                            drawCircle(
+                                color = DheColors.SequinGold,
+                                radius = 1.5f,
+                                center = center,
+                                style = sequinStroke
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+internal fun buildRenderCache(design: DheDesign, maxIdx: Int): DesignRenderCache {
+    val batches = mutableListOf<ColorPathBatch>()
+    val jumpPath = Path()
+    val sequinCenters = mutableListOf<Offset>()
+
+    var activeColor: Color? = null
+    var activePath: Path? = null
+    var cursorX = Float.NaN
+    var cursorY = Float.NaN
+
+    var prevX = 0f
+    var prevY = 0f
+
+    val stitches = design.stitches
+    for (i in 0 until maxIdx) {
+        val s = stitches[i]
+        when (s.type) {
+            StitchType.STITCH -> {
+                if (activePath == null || activeColor != s.color) {
+                    if (activePath != null && activeColor != null) {
+                        batches.add(ColorPathBatch(activeColor, activePath))
+                    }
+                    activeColor = s.color
+                    activePath = Path().apply { moveTo(prevX, prevY) }
+                } else if (cursorX != prevX || cursorY != prevY) {
+                    activePath.moveTo(prevX, prevY)
+                }
+                activePath.lineTo(s.x, s.y)
+                cursorX = s.x
+                cursorY = s.y
+            }
+            StitchType.JUMP -> {
+                jumpPath.moveTo(prevX, prevY)
+                jumpPath.lineTo(s.x, s.y)
+            }
+            StitchType.SEQUIN -> {
+                sequinCenters.add(Offset(s.x, s.y))
+            }
+            StitchType.COLOR_CHANGE -> Unit
+        }
+        prevX = s.x
+        prevY = s.y
+    }
+
+    if (activePath != null && activeColor != null) {
+        batches.add(ColorPathBatch(activeColor, activePath))
+    }
+
+    return DesignRenderCache(
+        stitchBatches = batches,
+        jumpPath = jumpPath,
+        sequinCenters = sequinCenters
+    )
+}
