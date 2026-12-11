@@ -8,7 +8,9 @@ import androidx.activity.compose.setContent
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.example.dhepreviewer.data.StudioPreferences
 import com.example.dhepreviewer.ui.DheViewerScreen
 import com.example.dhepreviewer.ui.theme.DheStudioTheme
 
@@ -21,10 +23,19 @@ class MainActivity : ComponentActivity() {
         updateIncomingUri(intent)
 
         setContent {
-            DheStudioTheme {
+            val prefs = remember { StudioPreferences(applicationContext) }
+            var themeMode by remember { mutableStateOf(prefs.loadThemeMode()) }
+
+            DheStudioTheme(themeMode = themeMode) {
                 DheViewerScreen(
                     initialUri = incomingUri,
-                    reloadToken = uriVersion
+                    reloadToken = uriVersion,
+                    prefs = prefs,
+                    themeMode = themeMode,
+                    onThemeModeChange = { nextMode ->
+                        themeMode = nextMode
+                        prefs.saveThemeMode(nextMode)
+                    }
                 )
             }
         }

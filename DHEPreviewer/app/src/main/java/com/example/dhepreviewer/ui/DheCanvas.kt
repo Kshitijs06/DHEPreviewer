@@ -1,6 +1,7 @@
 package com.example.dhepreviewer.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,7 +37,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import com.example.dhepreviewer.model.DheDesign
 import com.example.dhepreviewer.model.StitchType
-import com.example.dhepreviewer.ui.theme.DheColors
+import com.example.dhepreviewer.ui.theme.DheTheme
 
 internal data class ColorPathBatch(
     val color: Color,
@@ -57,9 +58,15 @@ internal fun DheStitchCanvas(
     showJumps: Boolean,
     showSequins: Boolean,
     progress: Float,
+    canvasDark: Boolean,
     onTransform: (newScale: Float, newPanOffset: Offset) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val themeColors = DheTheme.colors
+    val bgColor = if (canvasDark) Color(0xFF0D0F12) else Color(0xFFF6F7FA)
+    val jumpColor = if (canvasDark) Color.White.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.26f)
+    val sequinColor = if (canvasDark) Color(0xFFFFD166) else Color(0xFFD97706)
+
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
     val currentScale by rememberUpdatedState(scale)
     val currentPanOffset by rememberUpdatedState(panOffset)
@@ -67,6 +74,7 @@ internal fun DheStitchCanvas(
 
     Box(
         modifier = modifier
+            .background(bgColor)
             .clipToBounds()
             .onSizeChanged { boxSize = it }
             .pointerInput(Unit) {
@@ -84,11 +92,11 @@ internal fun DheStitchCanvas(
         if (design == null) {
             Text(
                 text = "Tap 'Open .dhe' to preview an embroidery file",
-                color = Color.Gray
+                color = themeColors.mutedText
             )
         } else if (!design.isCoordinateDecoderReady || design.stitches.isEmpty()) {
             Surface(
-                color = DheColors.PanelSurface,
+                color = themeColors.panelSurface,
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.padding(24.dp)
             ) {
@@ -99,14 +107,14 @@ internal fun DheStitchCanvas(
                 ) {
                     Text(
                         text = "Header & Palette Verified (${design.colorCount} colors) — Coordinate decoder awaiting 10×10mm calibration sample",
-                        color = Color.White,
+                        color = themeColors.primaryText,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
                         textAlign = TextAlign.Center
                     )
                     Text(
                         text = "Header extents: ${design.headerWidthUnits} × ${design.headerHeightUnits} units  •  Payload: ${design.streamByteLength} bytes @ 0x${design.streamStartOffset.toString(16).uppercase()}",
-                        color = DheColors.SubtitleText,
+                        color = themeColors.subtitleText,
                         fontSize = 12.sp,
                         textAlign = TextAlign.Center
                     )
@@ -163,7 +171,7 @@ internal fun DheStitchCanvas(
                     if (showJumps) {
                         drawPath(
                             path = renderCache.jumpPath,
-                            color = Color.White.copy(alpha = 0.25f),
+                            color = jumpColor,
                             style = jumpStroke
                         )
                     }
@@ -172,7 +180,7 @@ internal fun DheStitchCanvas(
                         val sequinRadius = if (effectiveScale > 0f) maxOf(0.55f, 0.8f / effectiveScale) else 0.6f
                         for (center in renderCache.sequinCenters) {
                             drawCircle(
-                                color = DheColors.SequinGold,
+                                color = sequinColor,
                                 radius = sequinRadius,
                                 center = center,
                                 style = sequinStroke
