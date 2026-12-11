@@ -27,13 +27,15 @@ object DheParser {
         0x7A, 0xB3, 0x80, 0x9A, 0xE6, 0xF9, 0xC7, 0xDA
     )
 
-    // 15-color fallback cycle for color stops beyond the header palette.
+    // 15-color fallback cycle for color stops beyond the header palette,
+    // verified against samples/6-PATTA ++_DHE_1796953136497.pdf (Colors 21..35)
+    // and samples/DOC-20261211-WA0000.csv (color_index 20..28).
     private val FALLBACK_COLORS = listOf(
-        Color(0xFFE63946), Color(0xFF2A9D8F), Color(0xFFE9C46A),
-        Color(0xFF457B9D), Color(0xFFF4A261), Color(0xFF8338EC),
-        Color(0xFF06D6A0), Color(0xFFFF006E), Color(0xFF3A86FF),
-        Color(0xFFFB5607), Color(0xFF8AC926), Color(0xFFFFBE0B),
-        Color(0xFF1982C4), Color(0xFF6A4C93), Color(0xFFFF595E)
+        Color(0xFF00CED1), Color(0xFFFF1493), Color(0xFFFFD700),
+        Color(0xFF8B4513), Color(0xFF4682B4), Color(0xFFDCDCDC),
+        Color(0xFF228B22), Color(0xFFFF6347), Color(0xFF8A2BE2),
+        Color(0xFF00BFFF), Color(0xFFDC143C), Color(0xFF007FFF),
+        Color(0xFF32CD32), Color(0xFFFF8C00), Color(0xFF9400D3)
     )
 
     /**
@@ -94,7 +96,6 @@ object DheParser {
         streamBytes: ByteArray,
         headerPalette: List<Color>
     ): List<StitchPoint> {
-        val activePalette = buildActivePalette(headerPalette)
         val stitches = ArrayList<StitchPoint>(streamBytes.size / 3)
 
         var x = 0f
@@ -112,57 +113,41 @@ object DheParser {
             if ((b0 == 0x00 && b1 == 0x00 && b2 == 0x00) || b0 == EOF_OPCODE) break
 
             // Each < 0x40 coordinate byte flips the bias between 35 and 41 for the next byte.
-            val absDy = decodeCoordByte(b1, curBias)
+            val absDy = decodeCoordByte(b1, curBias, isY = true)
             if (b1 < LONG_COORD_THRESHOLD) {
                 curBias = toggleBias(curBias)
             }
-            val absDx = decodeCoordByte(b2, curBias)
+            val absDx = decodeCoordByte(b2, curBias, isY = false)
             if (b2 < LONG_COORD_THRESHOLD) {
                 curBias = toggleBias(curBias)
             }
 
             when (b0) {
-                // Color-change / stop opcodes. 0x84/0x82 are explicit color changes;
-                // 0xBD/0xBB appear as zero-movement control records at the same points
-                // in the real sample and match the reference's 47 color-change count.
+                // Color-change / stop opcodes. 0x84/0x82/0xBD/0xBB match the 47 color
+                // transitions in the reference statistics and CSV.
                 0x84, 0x82, 0xBD, 0xBB -> {
-                    colorIndex = (colorIndex + 1) % activePalette.size
+                    colorIndex++
+                    val nextColor = resolveColor(headerPalette, colorIndex)
                     stitches.add(
                         StitchPoint(
                             x = x,
                             y = y,
                             type = StitchType.COLOR_CHANGE,
-                            color = activePalette[colorIndex],
+                            color = nextColor,
                             colorIndex = colorIndex
                         )
                     )
                 }
-                // D0/FC records carry real needle movement in this sample (not zero-movement
-                // markers). The reference stats label them separately (10,992) while
-                // "normal" stitches are 228,362; dropping their movement collapses band spacing.
-                // Sign mapping calibrated against 6-PATTA ++.DHE: D0 = (-dx,+dy), FC = (+dx,-dy).
-                0xD0 -> {
-                    x += (-1 * absDx) * 0.1f
-                    y -= (1 * absDy) * 0.1f
+                // 0xD0/0xFC sequin/special markers occur at the current (x, y) without moving
+                // the needle (verified against samples/DOC-20261211-WA0000.csv); their b1/b2
+                // bytes still advance curBias above.
+                0xD0, 0xFC -> {
                     stitches.add(
                         StitchPoint(
                             x = x,
                             y = y,
                             type = StitchType.SEQUIN,
-                            color = activePalette[colorIndex],
-                            colorIndex = colorIndex
-                        )
-                    )
-                }
-                0xFC -> {
-                    x += (1 * absDx) * 0.1f
-                    y -= (-1 * absDy) * 0.1f
-                    stitches.add(
-                        StitchPoint(
-                            x = x,
-                            y = y,
-                            type = StitchType.SEQUIN,
-                            color = activePalette[colorIndex],
+                            color = resolveColor(headerPalette, colorIndex),
                             colorIndex = colorIndex
                         )
                     )
@@ -194,7 +179,7 @@ object DheParser {
                             x = x,
                             y = y,
                             type = if (isJump) StitchType.JUMP else StitchType.STITCH,
-                            color = activePalette[colorIndex],
+                            color = resolveColor(headerPalette, colorIndex),
                             colorIndex = colorIndex
                         )
                     )
@@ -205,28 +190,34 @@ object DheParser {
         return stitches
     }
 
-    private fun decodeCoordByte(byteVal: Int, bias: Int): Int {
-        return if (byteVal >= LONG_COORD_THRESHOLD) {
-            byteVal - bias
-        } else {
-            Math.floorMod(byteVal - bias, COORD_MODULUS)
+    private fun decodeCoordByte(byteVal: Int, bias: Int, isY: Boolean): Int {
+        if (byteVal >= LONG_COORD_THRESHOLD) {
+            // Verified against samples/DOC-20261211-WA0000.csv: long >= 0x40 displacements
+            // subtract 38/37 rather than 35/41, swapped between Y (b1) and X (b2).
+            val longBias = when {
+                isY && bias == INITIAL_BIAS -> 38
+                isY -> 37
+                bias == INITIAL_BIAS -> 37
+                else -> 38
+            }
+            return byteVal - longBias
         }
+        return Math.floorMod(byteVal - bias, COORD_MODULUS)
     }
 
     private fun toggleBias(bias: Int): Int {
         return if (bias == INITIAL_BIAS) ALTERNATE_BIAS else INITIAL_BIAS
     }
 
-    private fun buildActivePalette(headerPalette: List<Color>): List<Color> {
-        if (headerPalette.isEmpty()) return FALLBACK_COLORS
-        val extended = ArrayList<Color>(max(headerPalette.size, 48))
-        extended.addAll(headerPalette)
-        var idx = 0
-        while (extended.size < headerPalette.size + FALLBACK_COLORS.size) {
-            extended.add(FALLBACK_COLORS[idx % FALLBACK_COLORS.size])
-            idx++
+    private fun resolveColor(headerPalette: List<Color>, colorIndex: Int): Color {
+        if (headerPalette.isEmpty()) {
+            return FALLBACK_COLORS[colorIndex % FALLBACK_COLORS.size]
         }
-        return extended
+        return if (colorIndex < headerPalette.size) {
+            headerPalette[colorIndex]
+        } else {
+            FALLBACK_COLORS[(colorIndex - headerPalette.size) % FALLBACK_COLORS.size]
+        }
     }
 
     private fun readUInt16LE(bytes: ByteArray, offset: Int): Int {

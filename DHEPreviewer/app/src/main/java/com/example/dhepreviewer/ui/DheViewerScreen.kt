@@ -5,16 +5,25 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -43,8 +52,10 @@ fun DheViewerScreen(
     var panOffset by remember { mutableStateOf(Offset.Zero) }
 
     var showJumps by remember { mutableStateOf(false) }
-    var showSequins by remember { mutableStateOf(true) }
+    var showSequins by remember { mutableStateOf(false) }
     var progress by remember { mutableFloatStateOf(1f) }
+    var showInsightsSheet by remember { mutableStateOf(false) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     suspend fun loadUri(uri: Uri) {
         try {
@@ -80,6 +91,33 @@ fun DheViewerScreen(
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
             TopAppBar(
+                navigationIcon = {
+                    val hasDesign = design != null
+                    IconButton(
+                        onClick = { showInsightsSheet = !showInsightsSheet },
+                        enabled = hasDesign,
+                        modifier = Modifier.semantics {
+                            contentDescription = "Insights and options"
+                        }
+                    ) {
+                        val iconTint = if (hasDesign) Color.White else Color.White.copy(alpha = 0.35f)
+                        Canvas(modifier = Modifier.size(22.dp)) {
+                            val stroke = 2.2.dp.toPx()
+                            val xStart = size.width * 0.12f
+                            val xEnd = size.width * 0.88f
+                            for (fraction in floatArrayOf(0.24f, 0.5f, 0.76f)) {
+                                val y = size.height * fraction
+                                drawLine(
+                                    color = iconTint,
+                                    start = Offset(xStart, y),
+                                    end = Offset(xEnd, y),
+                                    strokeWidth = stroke,
+                                    cap = StrokeCap.Round
+                                )
+                            }
+                        }
+                    }
+                },
                 title = {
                     Column {
                         Text("DHE Studio", fontWeight = FontWeight.Bold)
@@ -110,19 +148,11 @@ fun DheViewerScreen(
         },
         containerColor = DheColors.CanvasBackground
     ) { padding ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            if (errorMsg != null) {
-                Text(
-                    text = errorMsg!!,
-                    color = DheColors.ErrorText,
-                    modifier = Modifier.padding(16.dp)
-                )
-            }
-
             DheStitchCanvas(
                 design = design,
                 scale = scale,
@@ -130,29 +160,51 @@ fun DheViewerScreen(
                 showJumps = showJumps,
                 showSequins = showSequins,
                 progress = progress,
-                onTransform = { panDelta, zoomFactor ->
-                    scale = (scale * zoomFactor).coerceIn(0.5f, 40f)
-                    panOffset += panDelta
+                onTransform = { nextScale, nextPanOffset ->
+                    scale = nextScale
+                    panOffset = nextPanOffset
                 },
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
+                modifier = Modifier.fillMaxSize()
             )
 
-            design?.let { d ->
-                DheControlPanel(
-                    design = d,
-                    showJumps = showJumps,
-                    showSequins = showSequins,
-                    progress = progress,
-                    onToggleJumps = { showJumps = !showJumps },
-                    onToggleSequins = { showSequins = !showSequins },
-                    onResetView = {
-                        scale = 4f
-                        panOffset = Offset.Zero
-                    },
-                    onProgressChange = { progress = it }
+            if (errorMsg != null) {
+                Text(
+                    text = errorMsg!!,
+                    color = DheColors.ErrorText,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(16.dp)
                 )
+            }
+        }
+
+        val activeDesign = design
+        if (showInsightsSheet && activeDesign != null) {
+            ModalBottomSheet(
+                onDismissRequest = { showInsightsSheet = false },
+                sheetState = sheetState,
+                containerColor = DheColors.PanelSurface
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    DheControlPanel(
+                        design = activeDesign,
+                        showJumps = showJumps,
+                        showSequins = showSequins,
+                        progress = progress,
+                        onToggleJumps = { showJumps = !showJumps },
+                        onToggleSequins = { showSequins = !showSequins },
+                        onResetView = {
+                            scale = 4f
+                            panOffset = Offset.Zero
+                            showInsightsSheet = false
+                        },
+                        onProgressChange = { progress = it }
+                    )
+                }
             }
         }
     }

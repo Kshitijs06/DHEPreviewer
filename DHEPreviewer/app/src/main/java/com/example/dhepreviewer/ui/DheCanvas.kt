@@ -14,6 +14,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -23,10 +24,16 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import com.example.dhepreviewer.model.DheDesign
 import com.example.dhepreviewer.model.StitchType
 import com.example.dhepreviewer.ui.theme.DheColors
@@ -50,15 +57,28 @@ internal fun DheStitchCanvas(
     showJumps: Boolean,
     showSequins: Boolean,
     progress: Float,
-    onTransform: (panDelta: Offset, zoomFactor: Float) -> Unit,
+    onTransform: (newScale: Float, newPanOffset: Offset) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var boxSize by remember { mutableStateOf(IntSize.Zero) }
+    val currentScale by rememberUpdatedState(scale)
+    val currentPanOffset by rememberUpdatedState(panOffset)
+    val currentOnTransform by rememberUpdatedState(onTransform)
+
     Box(
-        modifier = modifier.pointerInput(Unit) {
-            detectTransformGestures { _, pan, zoom, _ ->
-                onTransform(pan, zoom)
-            }
-        },
+        modifier = modifier
+            .clipToBounds()
+            .onSizeChanged { boxSize = it }
+            .pointerInput(Unit) {
+                detectTransformGestures { centroid, pan, zoom, _ ->
+                    val nextScale = (currentScale * zoom).coerceIn(0.5f, 40f)
+                    val actualZoom = if (currentScale > 0f) nextScale / currentScale else 1f
+                    val canvasCenter = Offset(boxSize.width / 2f, boxSize.height / 2f)
+                    val nextPan = (centroid - canvasCenter) * (1f - actualZoom) +
+                        currentPanOffset * actualZoom + pan
+                    currentOnTransform(nextScale, nextPan)
+                }
+            },
         contentAlignment = Alignment.Center
     ) {
         if (design == null) {
@@ -115,9 +135,9 @@ internal fun DheStitchCanvas(
 
                 val w = design.bounds.widthMm.coerceAtLeast(10f)
                 val h = design.bounds.heightMm.coerceAtLeast(10f)
-                val baseFit = minOf((size.width * 0.8f) / w, (size.height * 0.8f) / h)
+                val baseFit = minOf((size.width * 0.94f) / w, (size.height * 0.94f) / h)
                 val effectiveScale = baseFit * (scale / 4f)
-                val minVisibleWorldWidth = if (effectiveScale > 0f) 1.25f / effectiveScale else 0.35f
+                val minVisibleWorldWidth = if (effectiveScale > 0f) 0.55f / effectiveScale else 0.35f
                 val isZoomedOut = effectiveScale < 1f
                 val stitchStroke = Stroke(
                     width = maxOf(0.35f, minVisibleWorldWidth),
@@ -149,10 +169,11 @@ internal fun DheStitchCanvas(
                     }
 
                     if (showSequins) {
+                        val sequinRadius = if (effectiveScale > 0f) maxOf(0.55f, 0.8f / effectiveScale) else 0.6f
                         for (center in renderCache.sequinCenters) {
                             drawCircle(
                                 color = DheColors.SequinGold,
-                                radius = 1.5f,
+                                radius = sequinRadius,
                                 center = center,
                                 style = sequinStroke
                             )
@@ -200,11 +221,6 @@ internal fun buildRenderCache(design: DheDesign, maxIdx: Int): DesignRenderCache
                 jumpPath.lineTo(s.x, s.y)
             }
             StitchType.SEQUIN -> {
-                // D0/FC records carry real needle movement (spacing/bounds depend on it),
-                // but they are sequin-placement moves, not embroidery stitches. Do not draw
-                // a stitch line; break the path so the next stitch starts at the new position.
-                cursorX = Float.NaN
-                cursorY = Float.NaN
                 sequinCenters.add(Offset(s.x, s.y))
             }
             StitchType.COLOR_CHANGE -> Unit
