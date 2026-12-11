@@ -18,6 +18,8 @@ object DheParser {
     private const val MAX_PALETTE_COLORS = 256
     private const val INITIAL_BIAS = 35
     private const val ALTERNATE_BIAS = 41
+    private const val NULL_PAYLOAD_B1 = 0x23 // 35
+    private const val NULL_PAYLOAD_B2 = 0x29 // 41
     private const val COORD_MODULUS = 61
     private const val LONG_COORD_THRESHOLD = 0x40
     private const val EOF_OPCODE = 0xF1
@@ -34,7 +36,7 @@ object DheParser {
         Color(0xFF00CED1), Color(0xFFFF1493), Color(0xFFFFD700),
         Color(0xFF8B4513), Color(0xFF4682B4), Color(0xFFDCDCDC),
         Color(0xFF228B22), Color(0xFFFF6347), Color(0xFF8A2BE2),
-        Color(0xFF00BFFF), Color(0xFFDC143C), Color(0xFF007FFF),
+        Color(0xFF00BFFF), Color(0xFFDC143C), Color(0xFF0080FF),
         Color(0xFF32CD32), Color(0xFFFF8C00), Color(0xFF9400D3)
     )
 
@@ -152,9 +154,6 @@ object DheParser {
                         )
                     )
                 }
-                // Rare control/no-op records observed in real files (zero-movement in sample).
-                // Keep bias alignment (already updated above) and ignore.
-                0x23, 0x29 -> Unit
                 else -> {
                     val isJump: Boolean
                     val dxSign: Int
@@ -170,6 +169,11 @@ object DheParser {
                         0xC7, 0xDA -> { isJump = true; dxSign = -1; dySign = -1 }
                         else -> continue
                     }
+
+                    // Movement records with payload (b1=35/0x23, b2=41/0x29) are null/padding
+                    // records carrying no movement; curBias already advanced above.
+                    // Color-change and D0/FC sequin records legitimately use (35, 41) and are not skipped.
+                    if (b1 == NULL_PAYLOAD_B1 && b2 == NULL_PAYLOAD_B2) continue
 
                     x += (dxSign * absDx) * 0.1f
                     y -= (dySign * absDy) * 0.1f
@@ -194,6 +198,8 @@ object DheParser {
         if (byteVal >= LONG_COORD_THRESHOLD) {
             // Verified against samples/DOC-20261211-WA0000.csv: long >= 0x40 displacements
             // subtract 38/37 rather than 35/41, swapped between Y (b1) and X (b2).
+            // Note: (Y, 106, bias 41) and (Y, 108, bias 35) never occur in the partial CSV
+            // region and are confirmed only through aggregate statistics.
             val longBias = when {
                 isY && bias == INITIAL_BIAS -> 38
                 isY -> 37

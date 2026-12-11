@@ -2,6 +2,8 @@ package com.example.dhepreviewer.parser
 
 import androidx.compose.ui.graphics.Color
 import com.example.dhepreviewer.model.StitchType
+import kotlin.math.hypot
+import kotlin.math.max
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -138,24 +140,51 @@ class DheParserTest {
         assertEquals(Color(0x7E, 0x7E, 0xFF), design.palette[19])
         assertEquals(0x0568, design.streamStartOffset)
         assertTrue(design.isCoordinateDecoderReady)
-        // 228362 normal stitch-opcode records; 10992 D0/FC records are zero-movement markers.
-        assertEquals(228362, design.normalStitchCount)
+        // 228306 normal stitch-opcode records (228362 minus 56 (35,41) null records);
+        // 10992 D0/FC records are zero-movement markers.
+        assertEquals(228306, design.normalStitchCount)
         assertEquals(1217, design.jumpCount)
         assertEquals(10992, design.specialCount)
         // 15 explicit (0x84/0x82) + 32 control (0xBD/0xBB) = 47, matching reference.
         val colorChanges = design.stitches.filter { it.type == StitchType.COLOR_CHANGE }
         assertEquals(47, colorChanges.size)
-        // Bounds verified against samples/DOC-20261211-WA0000.csv (409.4 mm width, 1079.8 mm full height).
-        assertEquals(409.4f, design.bounds.widthMm, 0.2f)
-        assertEquals(1079.8f, design.bounds.heightMm, 0.2f)
+        val nonSequin = design.stitches.filter { it.type != StitchType.SEQUIN }
+        assertEquals(229571, nonSequin.size + 1)
+        // Bounds match reference app statistics & PDF (414.2 mm width, 1123.8 mm height).
+        assertEquals(414.2f, design.bounds.widthMm, 0.2f)
+        assertEquals(1123.8f, design.bounds.heightMm, 0.2f)
+
+        // Verify jump and stitch path lengths match reference statistics.
+        var prevX = 0f
+        var prevY = 0f
+        var totalJumpMm = 0.0
+        var longestJumpMm = 0f
+        var totalStitchMm = 0.0
+        for (pt in nonSequin) {
+            val dist = hypot((pt.x - prevX).toDouble(), (pt.y - prevY).toDouble())
+            when (pt.type) {
+                StitchType.JUMP -> {
+                    totalJumpMm += dist
+                    longestJumpMm = max(longestJumpMm, dist.toFloat())
+                }
+                StitchType.STITCH -> totalStitchMm += dist
+                else -> Unit
+            }
+            prevX = pt.x
+            prevY = pt.y
+        }
+        assertEquals(815.3f, (totalJumpMm / 10.0).toFloat(), 0.1f)
+        assertEquals(7.0f, longestJumpMm, 0.1f)
+        assertEquals(695.1f, (totalStitchMm / 1000.0).toFloat(), 0.1f)
 
         // Verify fallback palette beyond 20 header colors matches PDF/CSV (Color 21..35 cycle).
         assertEquals(Color(0x00, 0xCE, 0xD1), colorChanges[19].color) // Color 21 (index 20)
+        assertEquals(Color(0x00, 0x80, 0xFF), colorChanges[30].color) // Color 32 (index 31)
         assertEquals(Color(0x00, 0xCE, 0xD1), colorChanges[34].color) // Color 36 (index 35)
     }
 
     @Test
-    fun `matches reference CSV deltas and color changes across aligned prefix when available`() {
+    fun `matches reference CSV deltas and color changes across all CSV rows when available`() {
         val sampleFile = listOf(
             File("../../samples/6-PATTA ++.DHE"),
             File("../samples/6-PATTA ++.DHE"),
@@ -171,10 +200,10 @@ class DheParserTest {
         val nonSequin = design.stitches.filter { it.type != StitchType.SEQUIN }
 
         val csvLines = csvFile.readLines().drop(1) // skip header
+        assertEquals(131449, csvLines.size)
         var startX = 0f
         var startY = 0f
-        // Check first 94,235 aligned rows (prior to CSV skipping 0x23/0x29 zero-recs at 94,236).
-        for (i in 0 until 94235) {
+        for (i in csvLines.indices) {
             val cols = csvLines[i].split(',')
             val cx = cols[1].toFloat()
             val cy = cols[2].toFloat()
@@ -245,5 +274,50 @@ class DheParserTest {
         assertEquals(StitchType.SEQUIN, design.stitches[4].type)
         assertEquals(-5.6f, design.stitches[4].x, 0.001f)
         assertEquals(-6.4f, design.stitches[4].y, 0.001f)
+    }
+
+    @Test
+    fun `movement opcode with payload 35 41 emits no point while color change with same payload does`() {
+        val black = Color(0x00, 0x00, 0x00)
+        val red = Color(0xFF, 0x00, 0x00)
+        val header = createHeader(widthUnits = 100, heightUnits = 100, colors = listOf(black, red))
+
+        val records = byteArrayOf(
+            // Initial stitch (+dx=5, +dy=10): curBias starts 35 -> b1=45 (dy=10, flips->41), b2=46 (dx=5, flips->35)
+            0x79, 45, 46,
+            // Movement stitch opcode with null payload (35, 41): emits NO point, no move, flips bias twice (35->41->35)
+            0x79, 35, 41,
+            // Movement jump opcode with null payload (35, 41): emits NO point, no move, flips bias twice (35->41->35)
+            0x7A, 35, 41,
+            // Color-change opcode with payload (35, 41): MUST still emit COLOR_CHANGE and advance colorIndex
+            0x84.toByte(), 35, 41,
+            // Subsequent stitch (+dx=2, +dy=3) at curBias=35 -> b1=38 (dy=3), b2=43 (dx=2)
+            0x79, 38, 43,
+            // EOF
+            0x00, 0x00, 0x00
+        )
+
+        val design = DheParser.parse("null_payload.dhe", header + records)
+
+        assertEquals(3, design.stitches.size)
+        assertEquals(2, design.normalStitchCount)
+        assertEquals(0, design.jumpCount)
+        assertEquals(1, design.colorChangeCount)
+
+        assertEquals(StitchType.STITCH, design.stitches[0].type)
+        assertEquals(0.5f, design.stitches[0].x, 0.001f)
+        assertEquals(-1.0f, design.stitches[0].y, 0.001f)
+        assertEquals(0, design.stitches[0].colorIndex)
+
+        assertEquals(StitchType.COLOR_CHANGE, design.stitches[1].type)
+        assertEquals(0.5f, design.stitches[1].x, 0.001f)
+        assertEquals(-1.0f, design.stitches[1].y, 0.001f)
+        assertEquals(1, design.stitches[1].colorIndex)
+        assertEquals(red, design.stitches[1].color)
+
+        assertEquals(StitchType.STITCH, design.stitches[2].type)
+        assertEquals(0.7f, design.stitches[2].x, 0.001f)
+        assertEquals(-1.3f, design.stitches[2].y, 0.001f)
+        assertEquals(1, design.stitches[2].colorIndex)
     }
 }

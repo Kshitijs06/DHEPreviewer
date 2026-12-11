@@ -56,7 +56,7 @@ DHEPreviewer/
 │   ├── 6-PATTA ++.DHE                    # Primary real .dhe sample (723,264 bytes)
 │   ├── 6-PATTA ++_DHE_1796928379061.jpg  # Reference rendered preview image
 │   ├── 6-PATTA ++_DHE_1796953136497.pdf  # Reference output PDF (48-color legend)
-│   ├── DOC-20261211-WA0000.csv           # Reference stitch/color CSV export (131,449 rows)
+│   ├── DOC-20261211-WA0000.csv           # Partial reference CSV export (first 131,449 rows, ~57% of stream)
 │   ├── Screenshot_20261211_070725.jpg    # Reference canvas screenshot
 │   └── Screenshot_20261211_070813.jpg    # Reference statistics screenshot
 └── DHEPreviewer/                         # Android Studio / Gradle project root
@@ -101,7 +101,7 @@ DHEPreviewer/
   - `0x10`: `colorCount`, clamped to `1..256` (`20` on sample)
 - Extracts `colorCount` 3-byte `[R, G, B]` entries starting at `0x1C` (`28`), preserving all colors verbatim (including `#000000` and `#FFFFFF`).
 - **Color stops beyond `headerPalette.size`:** `resolveColor(headerPalette, colorIndex)` resolves indices `0 until headerPalette.size` from the header palette, and indices `>= headerPalette.size` by cycling through `FALLBACK_COLORS` (15 colors verified against `samples/6-PATTA ++_DHE_1796953136497.pdf` Colors 21–35 and `samples/DOC-20261211-WA0000.csv` `color_index` 20–28):
-  `#00CED1, #FF1493, #FFD700, #8B4513, #4682B4, #DCDCDC, #228B22, #FF6347, #8A2BE2, #00BFFF, #DC143C, #007FFF, #32CD32, #FF8C00, #9400D3`.
+  `#00CED1, #FF1493, #FFD700, #8B4513, #4682B4, #DCDCDC, #228B22, #FF6347, #8A2BE2, #00BFFF, #DC143C, #0080FF, #32CD32, #FF8C00, #9400D3`.
 
 ### Stream Start Detection
 - `findStreamStartOffset(bytes)`: for files larger than `0x056A`, scans forward from `0x0568` for the first byte in `STREAM_START_OPCODES` (the 16 stitch and jump opcodes); falls back to `0x0100` for smaller synthetic test inputs.
@@ -109,10 +109,10 @@ DHEPreviewer/
 ### 3-Byte Record & Coordinate State Machine
 Each record is `[b0, b1, b2]`:
 - **EOF:** `(b0 == 0x00 && b1 == 0x00 && b2 == 0x00)` or `b0 == 0xF1`.
-- **Alternating bias (`curBias`)**: starts at `35` (`INITIAL_BIAS`), toggling `35 ↔ 41` (`ALTERNATE_BIAS`) after every coordinate byte `< 0x40`. `curBias` is updated for **every** non-EOF record (including color changes, sequins, and `0x23`/`0x29` no-ops) to maintain stream alignment.
+- **Alternating bias (`curBias`)**: starts at `35` (`INITIAL_BIAS`), toggling `35 ↔ 41` (`ALTERNATE_BIAS`) after every coordinate byte `< 0x40`. `curBias` is updated for **every** non-EOF record (including color changes, sequins, and null/padding movement records with `(35, 41)` payload) to maintain stream alignment.
 - **Coordinate decoding (`decodeCoordByte(byteVal, bias, isY)`):**
   - If `byteVal < 0x40` (64): `floorMod(byteVal - curBias, 61)`, and `curBias` toggles `35 ↔ 41`.
-  - If `byteVal >= 0x40` (long displacement): `curBias` does **not** toggle, and subtraction uses the CSV-verified `38`/`37` offsets swapped between `b1` (Y) and `b2` (X):
+  - If `byteVal >= 0x40` (long displacement): `curBias` does **not** toggle, and subtraction uses the CSV-verified `38`/`37` offsets swapped between `b1` (Y) and `b2` (X) — note that `(Y, 106, bias 41)` and `(Y, 108, bias 35)` never occur in the partial CSV region and are confirmed only through aggregate statistics:
     - `b1` (Y): `bias == 35 -> b1 - 38`, `bias == 41 -> b1 - 37`
     - `b2` (X): `bias == 35 -> b2 - 37`, `bias == 41 -> b2 - 38`
 - **Units & Coordinate System:**
@@ -126,8 +126,8 @@ Each record is `[b0, b1, b2]`:
 | **Stitch (`STITCH`)** | `0x79, 0xB2` (`+dx, +dy`)<br>`0x7F, 0x99` (`-dx, +dy`)<br>`0x9F, 0xB9` (`+dx, -dy`)<br>`0xC6, 0xD9` (`-dx, -dy`) | Moves `(x, y)` and emits `StitchType.STITCH`. |
 | **Jump (`JUMP`)** | `0x7A, 0xB3` (`+dx, +dy`)<br>`0x80, 0x9A` (`-dx, +dy`)<br>`0xE6, 0xF9` (`+dx, -dy`)<br>`0xC7, 0xDA` (`-dx, -dy`) | Moves `(x, y)` and emits `StitchType.JUMP`. |
 | **Color Change** | `0x84, 0x82, 0xBD, 0xBB` | Increments `colorIndex`, resolves next color, emits `StitchType.COLOR_CHANGE` at `(x, y)`. |
-| **Sequin / Special** | `0xD0, 0xFC` | Zero needle movement (verified in `DOC-20261211-WA0000.csv`); emits `StitchType.SEQUIN` at current `(x, y)`. |
-| **Control No-op** | `0x23, 0x29` | Updates `curBias` from `b1, b2` without emitting a stitch. |
+| **Sequin / Special** | `0xD0, 0xFC` | Zero needle movement (verified in `DOC-20261211-WA0000.csv`); emits `StitchType.SEQUIN` at current `(x, y)` (even when payload is `(35, 41)`). |
+| **Null / Padding Payload** | Movement opcodes with `b1 == 35 (0x23)` and `b2 == 41 (0x29)` | Payload byte values `(35, 41)` (not opcodes) on movement opcodes carry no movement: updates `curBias` from `b1, b2` without moving `(x, y)` or emitting a `StitchPoint`. Color-change and `0xD0`/`0xFC` sequin records with `(35, 41)` are not skipped. |
 | **EOF** | `0x00 0x00 0x00` or `0xF1` | Stops stream decoding. |
 
 ### Bounds Calculation
@@ -138,14 +138,18 @@ Each record is `[b0, b1, b2]`:
 ## 4. Verification Against Sample Ground Truth (`samples/`)
 
 On `samples/6-PATTA ++.DHE`:
-- **Decoded counts & dimensions:** `228,362` normal stitches, `1,217` jumps, `10,992` sequins, `47` color changes (`48` colors), bounds `409.4 × 1079.8 mm`.
-- **CSV ground truth (`samples/DOC-20261211-WA0000.csv`):**
-  - The CSV contains `131,449` rows covering the first ~4.5 bands (`409.4 × 667.2 mm`, color indices `0..28`).
-  - `DheParserTest` (`matches reference CSV deltas and color changes across aligned prefix when available`) verifies **all `94,235` rows** prior to index `94,236` (`rec 98,761`) match in `type`, `colorIndex`, and `(x, y)` within `0.15 mm`.
-  - After index `94,236`, the CSV omits 56 stitch-opcode records with `(0x23, 0x29)`/`(0x29, 0x23)` coordinate bytes (`rec 98,761..98,764`, etc.); `DheParser` continues decoding them normally as stitches.
+- **Decoded counts & dimensions:** `228,306` normal stitches (`56` null/padding `(35, 41)` movement records excluded), `1,217` jumps, `10,992` sequins, `47` color changes (`48` colors), `229,571` total non-sequin points including start (`228,306 + 1,217 + 47 + 1`), bounds `414.2 × 1123.8 mm`.
+- **Aggregate path statistics:** total jump length `815.3 cm`, longest jump `7.0 mm`, total stitch (non-jump) path length `695.1 m`.
+- **Partial CSV ground truth (`samples/DOC-20261211-WA0000.csv`):**
+  - `DOC-20261211-WA0000.csv` is a **partial export** from the reference app containing only the first ~57% of the stream (`131,449` rows, color indices `0..28`).
+  - `DheParserTest` (`matches reference CSV deltas and color changes across all CSV rows when available`) verifies **all `131,449` CSV rows** match in `type`, `colorIndex`, and `(x, y)` within `0.15 mm` (`0` mismatches).
 - **Reference screenshots & PDF (`Screenshot_20261211_070725.jpg`, `Screenshot_20261211_070813.jpg`, `6-PATTA ++_DHE_1796953136497.pdf`):**
-  - Color count (`48` colors / `47` color changes), all 48 thread colors, and jump count (`1,217`) match exactly.
-  - Note on minor remaining differences vs reference statistics: the reference viewer reports `229,571` total stitches (`normal + jumps` minus 8) and `414.2 × 1123.8 mm` overall size (including out-of-band jumps up to `~1118.9 mm`), and displays an extra gap + orange wavy jump/line near Band 3 not represented as `STITCH` records after `0x0568`. Also, `0x0538..0x0567` before `0x0568` contains 16 jump-like records skipped by `CALIBRATED_STREAM_SEARCH_OFFSET = 0x0568`.
+  - Total points including start (`229,571`), color count (`48` colors / `47` color changes), all 48 thread colors (including `#0080FF` at Color 32 / Color 47), jump count (`1,217`), bounds (`414.2 × 1123.8 mm`), total jump length (`815.3 cm`), longest jump (`7.0 mm`), and total thread / stitch path length (`695.1 m`) match the reference statistics and PDF.
+
+### Known Limits
+- **Single-sample calibration:** All calibration comes from ONE file (`samples/6-PATTA ++.DHE`); other `.dhe` files may use unseen opcodes or header layouts.
+- **Third-party reference:** The reference app is a third-party viewer, not emCAD itself.
+- **Partial row-level coverage:** Rows `131,449` onward (beyond the partial CSV export) are validated only by aggregate statistics.
 
 ---
 
@@ -160,4 +164,4 @@ From `DHEPreviewer/`:
    ./gradlew testDebugUnitTest assembleDebug
    ./gradlew installDebug
    ```
-4. All 6 tests in `app/src/test/java/com/example/dhepreviewer/parser/DheParserTest.kt` run and pass (`0` skipped, `0` failures).
+4. All 7 tests in `app/src/test/java/com/example/dhepreviewer/parser/DheParserTest.kt` run and pass (`0` skipped, `0` failures).

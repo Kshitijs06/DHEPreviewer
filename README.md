@@ -5,7 +5,7 @@ Android Jetpack Compose viewer for `.dhe` embroidery files.
 ## Features
 - **Home & Recents:** Opens to a Home screen with an **Open .dhe file** picker and a persisted **Recents** list (up to 15 files with dimensions, stitch count, color count, and relative time, plus single-item removal and clear-all). System **Back** returns from the viewer to Home instead of exiting.
 - **Open `.dhe` files from anywhere:** Handles `content://` URIs (WhatsApp, Downloads, Drive, file managers) and `file://` `.dhe` / `.DHE` URIs via `ACTION_VIEW` (`singleTask` + `onNewIntent`), plus persistable read permissions for files opened through the system document picker.
-- **Calibrated `.dhe` parsing:** Reads `uint16 LE` header extents and `colorCount` (`1..256`), extracts 3-byte `[R, G, B]` palette entries at `0x1C` (cycling through the verified 15-color fallback palette for stops beyond the header), and decodes 3-byte stitch, jump, color-change (`0x84`, `0x82`, `0xBD`, `0xBB`), and sequin (`0xD0`, `0xFC`) records using the alternating `35 ↔ 41` bias state machine and `38/37` long-displacement offsets.
+- **Calibrated `.dhe` parsing:** Reads `uint16 LE` header extents and `colorCount` (`1..256`), extracts 3-byte `[R, G, B]` palette entries at `0x1C` (cycling through the verified 15-color fallback palette for stops beyond the header), and decodes 3-byte stitch, jump, color-change (`0x84`, `0x82`, `0xBD`, `0xBB`), and sequin (`0xD0`, `0xFC`) records using the alternating `35 ↔ 41` bias state machine, `38/37` long-displacement offsets, and `(35, 41)` null/padding movement record filtering.
 - **Full-screen interactive canvas:** Fills the viewport below the top bar with centroid-anchored pinch-to-zoom (`0.5×..40×`), smooth panning, cached per-color `Path` batching, adaptive thread stroke widths, and optional jump-path and sequin overlays.
 - **App Options Drawer & Insights Sheet:**
   - **Left menu (`☰`):** Navigation drawer for **Home & Recents**, **Open .dhe file**, **App Theme** (`System` / `Light` / `Dark`), **Canvas Background** (`Auto` / `Dark` / `Light`), and quick-switch recent files.
@@ -23,7 +23,7 @@ DHEPreviewer/
 │   ├── 6-PATTA ++.DHE                    # Real sample .dhe file (723,264 bytes)
 │   ├── 6-PATTA ++_DHE_1796928379061.jpg  # Reference preview image output
 │   ├── 6-PATTA ++_DHE_1796953136497.pdf  # Reference output PDF (48-color legend)
-│   ├── DOC-20261211-WA0000.csv           # Reference stitch/color CSV export
+│   ├── DOC-20261211-WA0000.csv           # Partial reference stitch/color CSV export (first 131,449 rows, ~57% of stream)
 │   ├── Screenshot_20261211_070725.jpg    # Reference canvas screenshot
 │   └── Screenshot_20261211_070813.jpg    # Reference design statistics screenshot
 └── DHEPreviewer/                         # Gradle / Android Studio project root
@@ -69,4 +69,4 @@ DHEPreviewer/
 
 ## Notes
 - This app is **preview-only**: it opens and renders `.dhe` files and does **not** convert or export to `.dst`.
-- Reference outputs for `6-PATTA ++.DHE` live in `samples/` and are cross-checked directly by unit tests in `DheParserTest.kt`.
+- Reference outputs for `6-PATTA ++.DHE` live in `samples/` (`DOC-20261211-WA0000.csv` is a partial export covering the first 131,449 rows / ~57% of the stream; full-file metrics are in the PDF and screenshots) and are cross-checked directly by unit tests in `DheParserTest.kt`.
