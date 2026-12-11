@@ -37,7 +37,6 @@ internal fun DheControlPanel(
     onToggleJumps: () -> Unit,
     onToggleSequins: () -> Unit,
     onResetView: () -> Unit,
-    onExportDst: () -> Unit,
     onProgressChange: (Float) -> Unit
 ) {
     val hasStitches = design.stitches.isNotEmpty()
@@ -178,12 +177,6 @@ internal fun DheControlPanel(
                     enabled = hasStitches
                 ) {
                     Text("Reset View")
-                }
-                Button(
-                    onClick = onExportDst,
-                    enabled = hasStitches
-                ) {
-                    Text("Export .DST")
                 }
             }
 

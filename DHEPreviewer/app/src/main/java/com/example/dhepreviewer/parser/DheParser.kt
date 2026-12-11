@@ -27,7 +27,7 @@ object DheParser {
         0x7A, 0xB3, 0x80, 0x9A, 0xE6, 0xF9, 0xC7, 0xDA
     )
 
-    // 15-color fallback cycle for color stops beyond the header palette (e.g., stops 20..47).
+    // 15-color fallback cycle for color stops beyond the header palette.
     private val FALLBACK_COLORS = listOf(
         Color(0xFFE63946), Color(0xFF2A9D8F), Color(0xFFE9C46A),
         Color(0xFF457B9D), Color(0xFFF4A261), Color(0xFF8338EC),
@@ -37,7 +37,7 @@ object DheParser {
     )
 
     /**
-     * Parses a `.dhe` / `.dha` binary file into a [DheDesign] containing verified header
+     * Parses a `.dhe` binary file into a [DheDesign] containing verified header
      * extents, RGB thread palette, stream boundaries, and decoded stitch records.
      */
     fun parse(fileName: String, bytes: ByteArray): DheDesign {
@@ -120,7 +120,7 @@ object DheParser {
             }
 
             when (b0) {
-                0x84 -> {
+                0x84, 0x82 -> {
                     colorIndex = (colorIndex + 1) % activePalette.size
                     stitches.add(
                         StitchPoint(

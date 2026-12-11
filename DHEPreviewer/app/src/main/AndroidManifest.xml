@@ -33,7 +33,7 @@
                 <data android:scheme="content" />
             </intent-filter>
 
-            <!-- File URIs from legacy file managers for .dhe and .dha files -->
+            <!-- File URIs from legacy file managers for .dhe files -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -42,8 +42,8 @@
                 <data android:mimeType="*/*" />
                 <data android:pathPattern=".*\\.dhe" />
                 <data android:pathPattern=".*\\..*\\.dhe" />
-                <data android:pathPattern=".*\\.dha" />
-                <data android:pathPattern=".*\\..*\\.dha" />
+                <data android:pathPattern=".*\\.DHE" />
+                <data android:pathPattern=".*\\..*\\.DHE" />
             </intent-filter>
 
             <intent-filter>
@@ -53,8 +53,8 @@
                 <data android:host="*" />
                 <data android:pathPattern=".*\\.dhe" />
                 <data android:pathPattern=".*\\..*\\.dhe" />
-                <data android:pathPattern=".*\\.dha" />
-                <data android:pathPattern=".*\\..*\\.dha" />
+                <data android:pathPattern=".*\\.DHE" />
+                <data android:pathPattern=".*\\..*\\.DHE" />
             </intent-filter>
         </activity>
     </application>

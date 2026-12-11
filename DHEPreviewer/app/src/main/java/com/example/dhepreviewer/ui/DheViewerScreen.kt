@@ -21,7 +21,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.dhepreviewer.model.DheDesign
 import com.example.dhepreviewer.parser.DheParser
-import com.example.dhepreviewer.parser.DstExporter
 import com.example.dhepreviewer.ui.theme.DheColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -74,27 +73,6 @@ fun DheViewerScreen(
     ) { uri ->
         if (uri != null) {
             scope.launch { loadUri(uri) }
-        }
-    }
-
-    val dstExportLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/octet-stream")
-    ) { uri ->
-        val currentDesign = design ?: return@rememberLauncherForActivityResult
-        if (uri == null) return@rememberLauncherForActivityResult
-
-        scope.launch {
-            try {
-                withContext(Dispatchers.IO) {
-                    val dstBytes = DstExporter.export(currentDesign)
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(dstBytes)
-                    } ?: throw IllegalStateException("Unable to open output stream for .dst export.")
-                }
-                snackbarHostState.showSnackbar("Exported ${defaultDstName(currentDesign.fileName)}")
-            } catch (e: Exception) {
-                snackbarHostState.showSnackbar(e.message ?: "Failed to export .dst file")
-            }
         }
     }
 
@@ -173,7 +151,6 @@ fun DheViewerScreen(
                         scale = 4f
                         panOffset = Offset.Zero
                     },
-                    onExportDst = { dstExportLauncher.launch(defaultDstName(d.fileName)) },
                     onProgressChange = { progress = it }
                 )
             }
@@ -189,13 +166,4 @@ private fun resolveFileName(context: Context, uri: Uri): String {
     return queriedName
         ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
         ?: "design.dhe"
-}
-
-private fun defaultDstName(originalName: String): String {
-    val base = if (originalName.contains('.')) {
-        originalName.substringBeforeLast('.')
-    } else {
-        originalName
-    }.ifBlank { "design" }
-    return "$base.dst"
 }
