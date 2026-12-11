@@ -138,15 +138,15 @@ class DheParserTest {
         assertEquals(Color(0x7E, 0x7E, 0xFF), design.palette[19])
         assertEquals(0x0568, design.streamStartOffset)
         assertTrue(design.isCoordinateDecoderReady)
-        // D0/FC carry real movement and are decoded as STITCH (reference CSV has no sequin rows).
-        // 228362 (known stitch opcodes) + 10992 (D0/FC) = 239354 normal stitches.
-        assertEquals(239354, design.normalStitchCount)
+        // 228362 normal stitch-opcode records; 10992 D0/FC records carry real movement but
+        // are reported separately (matches reference "10992 Sequins" / 228362 stitches).
+        assertEquals(228362, design.normalStitchCount)
         assertEquals(1217, design.jumpCount)
-        assertEquals(0, design.specialCount)
+        assertEquals(10992, design.specialCount)
         // 15 explicit (0x84/0x82) + 32 zero-movement control (0xBD/0xBB) = 47, matching reference.
         val colorChanges = design.stitches.count { it.type == StitchType.COLOR_CHANGE }
         assertEquals(47, colorChanges)
-        // Bounds calibrated with D0/FC treated as moving stitches (D0=-dx,+dy; FC=+dx,-dy).
+        // Bounds calibrated with D0/FC treated as moving records (D0=-dx,+dy; FC=+dx,-dy).
         assertTrue("widthMm=${design.bounds.widthMm}", design.bounds.widthMm in 444f..448f)
         assertTrue("heightMm=${design.bounds.heightMm}", design.bounds.heightMm in 1094f..1100f)
     }
@@ -172,9 +172,9 @@ class DheParserTest {
         val design = DheParser.parse("jumps_sequins.dhe", header + records)
 
         assertEquals(5, design.stitches.size)
-        assertEquals(3, design.normalStitchCount) // 1 normal + 2 D0/FC movement records
+        assertEquals(1, design.normalStitchCount)
         assertEquals(2, design.jumpCount)
-        assertEquals(0, design.specialCount)
+        assertEquals(2, design.specialCount)
 
         assertEquals(StitchType.JUMP, design.stitches[0].type)
         assertEquals(0.1f, design.stitches[0].x, 0.001f)
@@ -188,11 +188,11 @@ class DheParserTest {
         assertEquals(-5.8f, design.stitches[2].x, 0.001f)
         assertEquals(-6.7f, design.stitches[2].y, 0.001f)
 
-        // D0/FC are decoded as moving stitch records (zero delta here => same position).
-        assertEquals(StitchType.STITCH, design.stitches[3].type)
+        // D0/FC are decoded as moving SEQUIN records (zero delta here => same position).
+        assertEquals(StitchType.SEQUIN, design.stitches[3].type)
         assertEquals(-5.8f, design.stitches[3].x, 0.001f)
         assertEquals(-6.7f, design.stitches[3].y, 0.001f)
 
-        assertEquals(StitchType.STITCH, design.stitches[4].type)
+        assertEquals(StitchType.SEQUIN, design.stitches[4].type)
     }
 }

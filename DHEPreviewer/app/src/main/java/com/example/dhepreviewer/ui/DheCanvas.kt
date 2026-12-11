@@ -200,6 +200,21 @@ internal fun buildRenderCache(design: DheDesign, maxIdx: Int): DesignRenderCache
                 jumpPath.lineTo(s.x, s.y)
             }
             StitchType.SEQUIN -> {
+                // D0/FC records carry real needle movement in this format; draw them as
+                // stitch segments so spacing/band geometry is preserved, and also record
+                // the endpoint for the optional sequin marker overlay.
+                if (activePath == null || activeColor != s.color) {
+                    if (activePath != null && activeColor != null) {
+                        batches.add(ColorPathBatch(activeColor, activePath))
+                    }
+                    activeColor = s.color
+                    activePath = Path().apply { moveTo(prevX, prevY) }
+                } else if (cursorX != prevX || cursorY != prevY) {
+                    activePath.moveTo(prevX, prevY)
+                }
+                activePath.lineTo(s.x, s.y)
+                cursorX = s.x
+                cursorY = s.y
                 sequinCenters.add(Offset(s.x, s.y))
             }
             StitchType.COLOR_CHANGE -> Unit

@@ -59,12 +59,13 @@ object DheParser {
         var normalCount = 0
         var jumpCount = 0
         var specialCount = 0
+        var colorChangeCount = 0
         for (stitch in stitches) {
             when (stitch.type) {
                 StitchType.STITCH -> normalCount++
                 StitchType.JUMP -> jumpCount++
                 StitchType.SEQUIN -> specialCount++
-                StitchType.COLOR_CHANGE -> Unit
+                StitchType.COLOR_CHANGE -> colorChangeCount++
             }
         }
 
@@ -76,6 +77,7 @@ object DheParser {
             normalStitchCount = normalCount,
             jumpCount = jumpCount,
             specialCount = specialCount,
+            colorChangeCount = colorChangeCount,
             headerWidthUnits = headerWidthUnits,
             headerHeightUnits = headerHeightUnits,
             colorCount = colorCount,
@@ -136,8 +138,8 @@ object DheParser {
                     )
                 }
                 // D0/FC records carry real needle movement in this sample (not zero-movement
-                // sequin markers). The reference CSV has no sequin rows and the reference
-                // stitch total matches when these are treated as stitches.
+                // markers). The reference stats label them separately (10,992) while
+                // "normal" stitches are 228,362; dropping their movement collapses band spacing.
                 // Sign mapping calibrated against 6-PATTA ++.DHE: D0 = (-dx,+dy), FC = (+dx,-dy).
                 0xD0 -> {
                     x += (-1 * absDx) * 0.1f
@@ -146,7 +148,7 @@ object DheParser {
                         StitchPoint(
                             x = x,
                             y = y,
-                            type = StitchType.STITCH,
+                            type = StitchType.SEQUIN,
                             color = activePalette[colorIndex],
                             colorIndex = colorIndex
                         )
@@ -159,12 +161,15 @@ object DheParser {
                         StitchPoint(
                             x = x,
                             y = y,
-                            type = StitchType.STITCH,
+                            type = StitchType.SEQUIN,
                             color = activePalette[colorIndex],
                             colorIndex = colorIndex
                         )
                     )
                 }
+                // Rare control/no-op records observed in real files (zero-movement in sample).
+                // Keep bias alignment (already updated above) and ignore.
+                0x23, 0x29 -> Unit
                 else -> {
                     val isJump: Boolean
                     val dxSign: Int
@@ -258,19 +263,21 @@ object DheParser {
     }
 
     private fun computeBounds(stitches: List<StitchPoint>): DesignBounds {
+        // Include normal stitches and moving special (D0/FC) records in bounds.
+        // D0/FC carry real movement; excluding them collapses the reported extents.
         var minX = 0f
         var maxX = 0f
         var minY = 0f
         var maxY = 0f
-        var hasStitch = false
+        var hasPoint = false
         for (stitch in stitches) {
-            if (stitch.type == StitchType.STITCH) {
-                if (!hasStitch) {
+            if (stitch.type == StitchType.STITCH || stitch.type == StitchType.SEQUIN) {
+                if (!hasPoint) {
                     minX = stitch.x
                     maxX = stitch.x
                     minY = stitch.y
                     maxY = stitch.y
-                    hasStitch = true
+                    hasPoint = true
                 } else {
                     minX = min(minX, stitch.x)
                     maxX = max(maxX, stitch.x)

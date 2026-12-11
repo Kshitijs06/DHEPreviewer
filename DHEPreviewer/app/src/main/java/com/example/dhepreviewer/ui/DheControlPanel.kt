@@ -77,6 +77,7 @@ internal fun DheControlPanel(
                     StatChip("Stitches", "${design.normalStitchCount}")
                     StatChip("Jumps", "${design.jumpCount}")
                     StatChip("Sequins", "${design.specialCount}")
+                    StatChip("C.Changes", "${design.colorChangeCount}")
                 }
             }
 
