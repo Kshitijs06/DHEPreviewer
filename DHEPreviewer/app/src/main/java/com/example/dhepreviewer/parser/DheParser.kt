@@ -120,7 +120,10 @@ object DheParser {
             }
 
             when (b0) {
-                0x84, 0x82 -> {
+                // Color-change / stop opcodes. 0x84/0x82 are explicit color changes;
+                // 0xBD/0xBB appear as zero-movement control records at the same points
+                // in the real sample and match the reference's 47 color-change count.
+                0x84, 0x82, 0xBD, 0xBB -> {
                     colorIndex = (colorIndex + 1) % activePalette.size
                     stitches.add(
                         StitchPoint(
@@ -132,12 +135,31 @@ object DheParser {
                         )
                     )
                 }
-                0xD0, 0xFC -> {
+                // D0/FC records carry real needle movement in this sample (not zero-movement
+                // sequin markers). The reference CSV has no sequin rows and the reference
+                // stitch total matches when these are treated as stitches.
+                // Sign mapping calibrated against 6-PATTA ++.DHE: D0 = (-dx,+dy), FC = (+dx,-dy).
+                0xD0 -> {
+                    x += (-1 * absDx) * 0.1f
+                    y -= (1 * absDy) * 0.1f
                     stitches.add(
                         StitchPoint(
                             x = x,
                             y = y,
-                            type = StitchType.SEQUIN,
+                            type = StitchType.STITCH,
+                            color = activePalette[colorIndex],
+                            colorIndex = colorIndex
+                        )
+                    )
+                }
+                0xFC -> {
+                    x += (1 * absDx) * 0.1f
+                    y -= (-1 * absDy) * 0.1f
+                    stitches.add(
+                        StitchPoint(
+                            x = x,
+                            y = y,
+                            type = StitchType.STITCH,
                             color = activePalette[colorIndex],
                             colorIndex = colorIndex
                         )

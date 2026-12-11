@@ -138,15 +138,21 @@ class DheParserTest {
         assertEquals(Color(0x7E, 0x7E, 0xFF), design.palette[19])
         assertEquals(0x0568, design.streamStartOffset)
         assertTrue(design.isCoordinateDecoderReady)
-        assertEquals(228362, design.normalStitchCount)
+        // D0/FC carry real movement and are decoded as STITCH (reference CSV has no sequin rows).
+        // 228362 (known stitch opcodes) + 10992 (D0/FC) = 239354 normal stitches.
+        assertEquals(239354, design.normalStitchCount)
         assertEquals(1217, design.jumpCount)
-        assertEquals(10992, design.specialCount)
-        assertTrue(design.bounds.widthMm in 430f..435f)
-        assertTrue(design.bounds.heightMm in 1070f..1075f)
+        assertEquals(0, design.specialCount)
+        // 15 explicit (0x84/0x82) + 32 zero-movement control (0xBD/0xBB) = 47, matching reference.
+        val colorChanges = design.stitches.count { it.type == StitchType.COLOR_CHANGE }
+        assertEquals(47, colorChanges)
+        // Bounds calibrated with D0/FC treated as moving stitches (D0=-dx,+dy; FC=+dx,-dy).
+        assertTrue("widthMm=${design.bounds.widthMm}", design.bounds.widthMm in 444f..448f)
+        assertTrue("heightMm=${design.bounds.heightMm}", design.bounds.heightMm in 1094f..1100f)
     }
 
     @Test
-    fun `decodes bias lock on long jumps, sequins, and 0xF1 EOF`() {
+    fun `decodes bias lock on long jumps, D0 FC movement, and 0xF1 EOF`() {
         val header = createHeader(widthUnits = 100, heightUnits = 100, colors = listOf(Color.Green))
         val records = byteArrayOf(
             // 0x7A jump (+dx, +dy): b1=0x65 (101>=0x40 -> dy=66, bias stays 35), b2=36 (dx=1, flips->41)
@@ -155,7 +161,7 @@ class DheParserTest {
             0x79, 42, 37,
             // 0xC7 jump (-dx, -dy): b1=41 (bias 41 -> dy=0, flips->35), b2=0x60 (96>=0x40 -> dx=61, stays 35)
             0xC7.toByte(), 41, 0x60,
-            // 0xFC and 0xD0 sequins at current coordinate (x=-5.8, y=-6.7)
+            // 0xFC and 0xD0 with zero-movement coords (absDy=0, absDx=0) at current point (-5.8, -6.7)
             0xFC.toByte(), 35, 41,
             0xD0.toByte(), 35, 41,
             // 0xF1 EOF marker -> stop before trailing stitch
@@ -166,9 +172,9 @@ class DheParserTest {
         val design = DheParser.parse("jumps_sequins.dhe", header + records)
 
         assertEquals(5, design.stitches.size)
-        assertEquals(1, design.normalStitchCount)
+        assertEquals(3, design.normalStitchCount) // 1 normal + 2 D0/FC movement records
         assertEquals(2, design.jumpCount)
-        assertEquals(2, design.specialCount)
+        assertEquals(0, design.specialCount)
 
         assertEquals(StitchType.JUMP, design.stitches[0].type)
         assertEquals(0.1f, design.stitches[0].x, 0.001f)
@@ -182,10 +188,11 @@ class DheParserTest {
         assertEquals(-5.8f, design.stitches[2].x, 0.001f)
         assertEquals(-6.7f, design.stitches[2].y, 0.001f)
 
-        assertEquals(StitchType.SEQUIN, design.stitches[3].type)
+        // D0/FC are decoded as moving stitch records (zero delta here => same position).
+        assertEquals(StitchType.STITCH, design.stitches[3].type)
         assertEquals(-5.8f, design.stitches[3].x, 0.001f)
         assertEquals(-6.7f, design.stitches[3].y, 0.001f)
 
-        assertEquals(StitchType.SEQUIN, design.stitches[4].type)
+        assertEquals(StitchType.STITCH, design.stitches[4].type)
     }
 }
