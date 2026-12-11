@@ -3,24 +3,29 @@
 Android Jetpack Compose viewer for `.dhe` embroidery files.
 
 ## Features
-- **Open `.dhe` files:** Handles `content://` URIs (WhatsApp, Downloads, Drive, file managers) and `file://` `.dhe` URIs via `ACTION_VIEW` (`singleTask` + `onNewIntent`), plus an in-app document picker.
-- **`.dhe` preview parsing:** Reads `uint16 LE` extents and `colorCount` (`1..256`), extracts every 3-byte `[R, G, B]` palette entry at `0x1C` (including `#000000` and `#FFFFFF`), and decodes stitch, jump, sequin, and color-change records using the alternating `35 ↔ 41` coordinate-bias model.
-- **Smooth canvas preview:** Batches contiguous same-color stitches into `Path` objects cached off the draw frame for smooth pan/zoom, with jump/sequin toggles, interactive palette swatches, and a stitch playback slider.
+- **Home & Recents:** Opens to a Home screen with an **Open .dhe file** picker and a persisted **Recents** list (up to 15 files with dimensions, stitch count, color count, and relative time, plus single-item removal and clear-all). System **Back** returns from the viewer to Home instead of exiting.
+- **Open `.dhe` files from anywhere:** Handles `content://` URIs (WhatsApp, Downloads, Drive, file managers) and `file://` `.dhe` / `.DHE` URIs via `ACTION_VIEW` (`singleTask` + `onNewIntent`), plus persistable read permissions for files opened through the system document picker.
+- **Calibrated `.dhe` parsing:** Reads `uint16 LE` header extents and `colorCount` (`1..256`), extracts 3-byte `[R, G, B]` palette entries at `0x1C` (cycling through the verified 15-color fallback palette for stops beyond the header), and decodes 3-byte stitch, jump, color-change (`0x84`, `0x82`, `0xBD`, `0xBB`), and sequin (`0xD0`, `0xFC`) records using the alternating `35 ↔ 41` bias state machine and `38/37` long-displacement offsets.
+- **Full-screen interactive canvas:** Fills the viewport below the top bar with centroid-anchored pinch-to-zoom (`0.5×..40×`), smooth panning, cached per-color `Path` batching, adaptive thread stroke widths, and optional jump-path and sequin overlays.
+- **App Options Drawer & Insights Sheet:**
+  - **Left menu (`☰`):** Navigation drawer for **Home & Recents**, **Open .dhe file**, **App Theme** (`System` / `Light` / `Dark`), **Canvas Background** (`Auto` / `Dark` / `Light`), and quick-switch recent files.
+  - **Right bar actions:** 1-tap dark/light canvas contrast toggle and an **Insights** icon opening a bottom sheet with header extents, bounds (`mm`), stitch/jump/sequin/color-change counts, interactive palette swatches, Jumps/Sequins toggles, Reset View, and a stitch playback slider.
+- **Light & Dark support:** Full Light and Dark Material 3 themes plus independent Dark/Light canvas background switching so both light and dark thread colors can be inspected cleanly.
 
 ## Project Structure
 ```text
-DHEPreviewer-Android/
+DHEPreviewer/
 ├── .gitignore
 ├── .gitattributes
 ├── HANDOFF.md
 ├── README.md
 ├── samples/
-│   ├── 6-PATTA ++.DHE                    # Real sample .dhe file
+│   ├── 6-PATTA ++.DHE                    # Real sample .dhe file (723,264 bytes)
 │   ├── 6-PATTA ++_DHE_1796928379061.jpg  # Reference preview image output
-│   ├── 6-PATTA ++_DHE_1796953136497.pdf  # Reference output PDF (with legend)
-│   ├── DOC-20261211-WA0000.csv           # Reference stitch/color CSV
-│   ├── Screenshot_20261211_070725.jpg    # Stitch details reference screenshot
-│   └── Screenshot_20261211_070813.jpg    # Stitch details reference screenshot
+│   ├── 6-PATTA ++_DHE_1796953136497.pdf  # Reference output PDF (48-color legend)
+│   ├── DOC-20261211-WA0000.csv           # Reference stitch/color CSV export
+│   ├── Screenshot_20261211_070725.jpg    # Reference canvas screenshot
+│   └── Screenshot_20261211_070813.jpg    # Reference design statistics screenshot
 └── DHEPreviewer/                         # Gradle / Android Studio project root
     ├── build.gradle.kts
     ├── gradle.properties
@@ -35,12 +40,15 @@ DHEPreviewer-Android/
             │   ├── AndroidManifest.xml
             │   ├── java/com/example/dhepreviewer/
             │   │   ├── MainActivity.kt
+            │   │   ├── data/StudioPreferences.kt
             │   │   ├── model/DheModels.kt
             │   │   ├── parser/DheParser.kt
             │   │   └── ui/
             │   │       ├── DheCanvas.kt
             │   │       ├── DheControlPanel.kt
             │   │       ├── DheViewerScreen.kt
+            │   │       ├── HomeScreen.kt
+            │   │       ├── StudioIcons.kt
             │   │       └── theme/Theme.kt
             │   └── res/
             └── test/
@@ -48,16 +56,17 @@ DHEPreviewer-Android/
                     └── DheParserTest.kt
 ```
 
-## Building
-1. Open `DHEPreviewer/` in Android Studio (JDK 17, Android SDK Platform 34) or use the included Gradle wrapper (`gradlew.bat` / `./gradlew`).
+## Building & Testing
+1. Open the inner `DHEPreviewer/` folder in Android Studio (JDK 17–21 required for AGP `8.3.0` + Gradle `8.6`; Android SDK Platform 34) or use the included Gradle wrapper (`./gradlew` / `gradlew.bat`).
 2. Ensure `DHEPreviewer/local.properties` points to your Android SDK (`sdk.dir=...`).
-3. Build or run tests:
+3. Run unit tests, build, or install onto a connected device/emulator:
    ```bash
    cd DHEPreviewer
    ./gradlew testDebugUnitTest assembleDebug
+   # Or install directly on a connected device/emulator:
+   ./gradlew installDebug
    ```
 
 ## Notes
-- This app is **preview-only**: it opens and renders `.dhe` files. It does **not** convert/export to `.dst`.
-- Reference outputs for the included sample are in `samples/` (images/PDF/CSV) to help validate parsing and rendering.
-- `.dha` was a typo in earlier notes; the supported format is `.dhe`.
+- This app is **preview-only**: it opens and renders `.dhe` files and does **not** convert or export to `.dst`.
+- Reference outputs for `6-PATTA ++.DHE` live in `samples/` and are cross-checked directly by unit tests in `DheParserTest.kt`.
