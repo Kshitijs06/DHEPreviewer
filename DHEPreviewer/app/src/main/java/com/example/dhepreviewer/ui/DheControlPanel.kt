@@ -24,7 +24,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.dhepreviewer.model.DheDesign
-import com.example.dhepreviewer.ui.theme.DheColors
+import com.example.dhepreviewer.ui.theme.DheTheme
 import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -37,14 +37,14 @@ internal fun DheControlPanel(
     onToggleJumps: () -> Unit,
     onToggleSequins: () -> Unit,
     onResetView: () -> Unit,
-    onExportDst: () -> Unit,
     onProgressChange: (Float) -> Unit
 ) {
     val hasStitches = design.stitches.isNotEmpty()
     var selectedSwatchIdx by remember(design) { mutableIntStateOf(0) }
+    val colors = DheTheme.colors
 
     Surface(
-        color = DheColors.PanelSurface,
+        color = colors.panelSurface,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -62,9 +62,10 @@ internal fun DheControlPanel(
 
             if (hasStitches) {
                 Spacer(modifier = Modifier.height(8.dp))
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     StatChip(
                         "Bounds",
@@ -78,6 +79,7 @@ internal fun DheControlPanel(
                     StatChip("Stitches", "${design.normalStitchCount}")
                     StatChip("Jumps", "${design.jumpCount}")
                     StatChip("Sequins", "${design.specialCount}")
+                    StatChip("C.Changes", "${design.colorChangeCount}")
                 }
             }
 
@@ -93,13 +95,13 @@ internal fun DheControlPanel(
                     Text(
                         text = "Extracted Palette (${design.palette.size})",
                         fontSize = 11.sp,
-                        color = DheColors.MutedText
+                        color = colors.mutedText
                     )
                     Text(
                         text = "#${clampedIdx + 1}  ${formatHex(selectedColor)}",
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace,
-                        color = Color.White
+                        color = colors.primaryText
                     )
                 }
                 Spacer(modifier = Modifier.height(6.dp))
@@ -110,16 +112,16 @@ internal fun DheControlPanel(
                     itemsIndexed(design.palette) { index, swatchColor ->
                         val isSelected = index == clampedIdx
                         val borderColor = if (isSelected) {
-                            Color.White
+                            colors.primaryText
                         } else {
-                            Color.White.copy(alpha = 0.25f)
+                            colors.borderSubtle
                         }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(DheColors.CanvasBackground)
+                                .background(colors.cardSurface)
                                 .border(
                                     width = if (isSelected) 1.5.dp else 1.dp,
                                     color = borderColor,
@@ -133,20 +135,20 @@ internal fun DheControlPanel(
                                     .size(16.dp)
                                     .clip(CircleShape)
                                     .background(swatchColor)
-                                    .border(1.dp, Color.White.copy(alpha = 0.45f), CircleShape)
+                                    .border(1.dp, colors.borderSubtle, CircleShape)
                             )
                             Column {
                                 Text(
                                     text = "#${index + 1}",
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = Color.White
+                                    color = colors.primaryText
                                 )
                                 Text(
                                     text = formatHex(swatchColor),
                                     fontSize = 10.sp,
                                     fontFamily = FontFamily.Monospace,
-                                    color = DheColors.SubtitleText
+                                    color = colors.subtitleText
                                 )
                             }
                         }
@@ -179,12 +181,6 @@ internal fun DheControlPanel(
                 ) {
                     Text("Reset View")
                 }
-                Button(
-                    onClick = onExportDst,
-                    enabled = hasStitches
-                ) {
-                    Text("Export .DST")
-                }
             }
 
             if (hasStitches) {
@@ -205,8 +201,9 @@ private fun formatHex(color: Color): String {
 
 @Composable
 private fun StatChip(label: String, value: String) {
+    val colors = DheTheme.colors
     Column {
-        Text(label, fontSize = 11.sp, color = DheColors.MutedText)
-        Text(value, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+        Text(label, fontSize = 11.sp, color = colors.mutedText)
+        Text(value, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.primaryText)
     }
 }

@@ -1,238 +1,200 @@
-# DHE Studio (`DHEPreviewer`) — Technical Overview & AI Handoff Guide
+# DHE Studio — Technical Handoff (Preview-Only)
 
-**Last Updated:** 2026-12-11  
-**Project Root:** `DHEPreviewer-Android/` (`DHEPreviewer/` is the Gradle / Android Studio project)  
+**Last Updated:** 2026-12-12  
+**Gradle / Android Studio Project Root:** `DHEPreviewer/`  
 **App Package / ID:** `com.example.dhepreviewer`  
-**Sample Reference File:** `samples/6-PATTA ++.DHE` (723,264 bytes)
-
-This document summarizes the product architecture, verified `.dhe` binary specification, bugs fixed, current implementation status, and build/test/deployment instructions so another engineer or AI coding agent on a different machine can immediately understand and continue working on the codebase.
-
----
-
-## 1. Product Summary
-
-**DHE Studio (`DHEPreviewer`)** is a native Android application (Kotlin + Jetpack Compose, Material 3) for inspecting proprietary `.dhe` / `.dha` embroidery machine files on mobile devices and converting them into industry-standard Tajima `.dst` files.
-
-### Core Capabilities
-1. **Open `.dhe` / `.dha` from anywhere:**
-   - Supports external `ACTION_VIEW` intents from WhatsApp, Downloads, Drive, and File Managers (`content://` URIs without extension filtering, plus `file://` URIs matching `*.dhe` / `*.dha`).
-   - Supports hot reloading while already open via `android:launchMode="singleTask"` and `MainActivity.onNewIntent`.
-   - Provides an in-app `"Open .dhe"` document picker (`ActivityResultContracts.OpenDocument`).
-2. **Accurate `.dhe` Header, Palette, and Stream Parsing:**
-   - Reads little-endian `uint16` design extents and variable thread color counts (`1..256`).
-   - Extracts all `[R, G, B]` thread entries verbatim (including pure black `#000000` and pure white `#FFFFFF`).
-   - Decodes 3-byte `[b0, b1, b2]` stitch/jump/sequin/color-change records using the verified alternating-bias coordinate model.
-3. **Interactive Stitch Preview Canvas:**
-   - Renders stitched paths on a dark canvas (`DheColors.CanvasBackground`) with pinch-to-zoom and drag-to-pan (`0.5f..40f` zoom scale).
-   - Batches contiguous same-color segments into Compose `Path` objects cached via `remember(design, maxIdx)` for smooth frame rates on 200k+ stitch designs.
-   - Supports **Jumps** toggle (dashed translucent white lines), **Sequins** toggle (gold circles `#FFD166`), **Reset View**, **Extracted Palette** interactive swatch inspection (`#index` + `#RRGGBB`), and a bottom **stitch playback slider** (`0f..1f`) to scrub embroidery build order from start to finish.
-4. **Tajima `.dst` Export:**
-   - Converts decoded designs into valid Tajima `.dst` binary output (`"Export .DST"` via `ActivityResultContracts.CreateDocument`) with a 512-byte ASCII header, balanced-ternary 3-byte records, automatic `>12.1 mm` jump splitting, and `0x00 0x00 0xF3` EOF marker.
+**Build Stack:** AGP `8.3.0`, Kotlin `1.9.22`, Gradle `8.6`, Compose BOM `2024.02.00`, Material 3, `minSdk 24`, `targetSdk 34`, `compileSdk 34`, JVM target `17` (requires JDK 17–21)  
+**Verified Designs:** `samples/6-PATTA ++/6-PATTA ++.DHE` (723,264 bytes), `154_TOP++++.DHE`, `130_TOP+HALKI.DHE`, `8-CENTER.DHE`, `9.DHE`, `12.DHE`, `16.DHE`, `17.DHE`
 
 ---
 
-## 2. Tech Stack & Project Structure
+## 1. What the Application Does
 
-- **Gradle / AGP / Kotlin:** AGP `8.3.0`, Kotlin `1.9.22`, Gradle `8.6` wrapper
-- **Android SDK:** `compileSdk = 34`, `minSdk = 24`, `targetSdk = 34`, Java/Kotlin JVM target `17`
-- **UI & Dependencies (`DHEPreviewer/app/build.gradle.kts`):**
-  - `androidx.core:core-ktx:1.12.0`
-  - `androidx.activity:activity-compose:1.8.2`
-  - Compose BOM `2024.02.00` (`ui`, `material3`, Kotlin compiler extension `1.5.10`)
-  - Unit tests: `junit:junit:4.13.2` (`testImplementation`)
+**DHE Studio** is a native Android app (Kotlin + Jetpack Compose, Material 3) that opens, parses, and interactively previews proprietary `.dhe` embroidery files on-device.
+
+### Current Capabilities
+- **Home & Recents (`HomeScreen.kt`, `StudioPreferences.kt`):**
+  - Launches into a Home screen with an **Open .dhe file** action and a **Recents** list persisted in `SharedPreferences` (up to 15 entries storing URI, filename, dimensions in mm, stitch count, color count, and last-opened timestamp).
+  - Takes persistable read URI grants (`takePersistableUriPermission`) for files opened via the system document picker so recent items reopen cleanly across app restarts; handles expired temporary external URI grants gracefully.
+  - Supports deleting individual recent entries or clearing all recents.
+- **External Intent & In-App File Opening (`MainActivity.kt`, `AndroidManifest.xml`):**
+  - `MainActivity` is `singleTask` with `ACTION_VIEW` filters for `content://` URIs (WhatsApp, Downloads, Drive, file managers) and `file://` `*.dhe` / `*.DHE` URIs.
+  - `onNewIntent` updates `incomingUri` and increments `reloadToken` so opening a new file while the app is running reloads cleanly.
+  - In-app picker uses `ActivityResultContracts.OpenDocument()` and parses bytes off the main thread on `Dispatchers.IO`.
+- **Full-Screen Interactive Stitch Canvas (`DheCanvas.kt`):**
+  - Occupies the full viewport below the top bar (`fillMaxSize()`, `clipToBounds()`).
+  - Supports **centroid-anchored pinch-to-zoom** (`0.5×..40×`) and **drag panning** so zooming stays locked under the pinch midpoint.
+  - Caches `DesignRenderCache` (`remember(design, maxIdx)`) off the draw frame by batching contiguous same-color `STITCH` segments into `Path` objects, plus optional `jumpPath` and `sequinCenters`.
+  - Uses adaptive thread stroke widths (`maxOf(0.35f, 0.55f / effectiveScale)` mm, butt/bevel joins when zoomed out, round caps/joins when zoomed in) and a `94%` initial fit margin.
+- **App Options Drawer & Insights Bottom Sheet (`DheViewerScreen.kt`, `DheControlPanel.kt`, `StudioIcons.kt`):**
+  - **Left three-line menu (`☰`):** Opens a `ModalNavigationDrawer` (`gesturesEnabled = design == null` so canvas panning does not trigger the drawer) with **Home & Recents**, **Open .dhe file**, **App Theme** (`System` / `Light` / `Dark`), **Canvas Background** (`Auto` / `Dark` / `Light`), quick-switch recent files (top 5), and **Clear**.
+  - **Right top-bar actions:**
+    - **Contrast toggle (`ContrastModeIcon`):** 1-tap toggle between Dark and Light canvas background while viewing a design (or Dark/Light app theme on Home).
+    - **Insights button (`InsightsIcon`):** Visible when a design is loaded; opens a `ModalBottomSheet` containing `DheControlPanel`:
+      - Header extents, header color count, payload byte length, plus a wrapping `FlowRow` for decoded bounds (`mm`), stitch, jump, sequin, and color-change counts (prevents narrow-screen clipping).
+      - Interactive horizontal palette strip (`#1..N` with RGB hex readout).
+      - **Jumps** toggle (default `false`), **Sequins** toggle (default `false`), **Reset View**, and **0..100% stitch playback slider**.
+  - **System Back (`BackHandler`):** Closes an open Insights sheet or navigation drawer first, and returns from the viewer to **Home & Recents** instead of exiting the app.
+- **Light & Dark Mode (`ui/theme/Theme.kt`):**
+  - Supports `System`, `Light`, and `Dark` app themes via `LocalDhePalette` (`DarkPalette` / `LightPalette`) and `SideEffect` updates to Android's status bar and navigation bar colors/icon contrast.
+  - Canvas background can either match the active app theme (`Auto`) or be overridden (`Dark` / `Light`) to inspect light threads (`#FFFFFF`) or dark threads (`#000000`).
+
+### Explicitly Out of Scope (by design)
+- **No conversion or export to `.dst`** (or any other embroidery format).
+- **No `.dha` support** (only `.dhe`).
+
+---
+
+## 2. Repository & Source Layout
 
 ```text
-DHEPreviewer-Android/
-├── .gitattributes                              # Line-ending & binary attributes for Git
-├── .gitignore                                  # Excludes .gradle/, **/build/, local.properties, *.apk, .idea/
-├── HANDOFF.md                                  # This handoff & architecture document
-├── README.md                                   # Repository overview & quick-start build instructions
+DHEPreviewer/
+├── README.md
+├── HANDOFF.md
+├── .gitignore / .gitattributes
 ├── samples/
-│   └── 6-PATTA ++.DHE                          # Real 20-color, 228,362-stitch calibration sample (723,264 bytes)
-└── DHEPreviewer/                               # Android Studio / Gradle project root
-    ├── .gradle/                                # [gitignored] Local Gradle cache & task execution state
-    ├── build.gradle.kts                        # Root Gradle plugins config (AGP 8.3.0, Kotlin 1.9.22)
-    ├── gradle.properties                       # JVM & AndroidX Gradle properties
-    ├── gradlew                                 # Unix Gradle wrapper script
-    ├── gradlew.bat                             # Windows Gradle wrapper script
-    ├── local.properties                        # [gitignored] Machine-specific Android SDK path (`sdk.dir`) — update on new PC
-    ├── settings.gradle.kts                     # Gradle module settings (`:app`)
-    ├── gradle/
-    │   └── wrapper/
-    │       ├── gradle-wrapper.jar              # Gradle wrapper bootstrap JAR
-    │       └── gradle-wrapper.properties       # Gradle 8.6 wrapper distribution config
+│   ├── 6-PATTA ++/
+│   │   ├── 6-PATTA ++.DHE                    # Primary real .dhe sample (723,264 bytes)
+│   │   ├── 6-PATTA ++_DHE_1796928379061.jpg  # Reference rendered preview image
+│   │   ├── 6-PATTA ++_DHE_1796953136497.pdf  # Reference output PDF (48-color legend)
+│   │   ├── DOC-20261211-WA0000.csv           # Partial reference CSV export (first 131,449 rows, ~57% of stream)
+│   │   ├── Screenshot_20261211_070725.jpg    # Reference canvas screenshot
+│   │   └── Screenshot_20261211_070813.jpg    # Reference statistics screenshot
+│   ├── 154 TOP__/
+│   │   ├── 154 TOP____.csv                   # Reference CSV export (59,030 lines incl. header)
+│   │   └── *.jpg                             # Reference screenshots & stats
+│   └── 130 TOP_HALKI/
+│       ├── 130 TOP_HALKI.csv                 # Reference CSV export (42,253 lines incl. header)
+│       └── *.jpg                             # Reference screenshots & stats
+└── DHEPreviewer/                         # Android Studio / Gradle project root
+    ├── build.gradle.kts
+    ├── gradle.properties
+    ├── gradlew / gradlew.bat
+    ├── settings.gradle.kts
+    ├── gradle/wrapper/gradle-wrapper.properties
     └── app/
-        ├── build/                              # [gitignored] Compiled outputs (intermediates, test results, `outputs/apk/debug/app-debug.apk`)
-        ├── build.gradle.kts                    # App module config (Compose BOM, JUnit 4.13.2)
-        ├── proguard-rules.pro                  # ProGuard / R8 configuration
+        ├── build.gradle.kts
+        ├── proguard-rules.pro
         └── src/
             ├── main/
-            │   ├── AndroidManifest.xml         # singleTask MainActivity + content:// & file:// VIEW filters
-            │   ├── java/
-            │   │   └── com/
-            │   │       └── example/
-            │   │           └── dhepreviewer/
-            │   │               ├── MainActivity.kt         # Handles onCreate & onNewIntent URI state delivery
-            │   │               ├── model/
-            │   │               │   └── DheModels.kt        # DheDesign, StitchPoint, StitchType, DesignBounds
-            │   │               ├── parser/
-            │   │               │   ├── DheParser.kt        # Header, palette, 0x0568 offset & alternating-bias decoder
-            │   │               │   └── DstExporter.kt      # Balanced-ternary Tajima .dst serializer
-            │   │               └── ui/
-            │   │                   ├── DheCanvas.kt        # Path batching cache, pan/zoom transform, fallback card
-            │   │                   ├── DheControlPanel.kt  # Metadata chips, palette LazyRow, toggles, export, slider
-            │   │                   ├── DheViewerScreen.kt  # Screen state, SAF pickers, coroutine parsing & export
-            │   │                   └── theme/
-            │   │                       └── Theme.kt        # DheColors palette & DheStudioTheme
+            │   ├── AndroidManifest.xml
+            │   ├── java/com/example/dhepreviewer/
+            │   │   ├── MainActivity.kt
+            │   │   ├── data/StudioPreferences.kt
+            │   │   ├── model/DheModels.kt
+            │   │   ├── parser/DheParser.kt
+            │   │   └── ui/
+            │   │       ├── DheCanvas.kt
+            │   │       ├── DheControlPanel.kt
+            │   │       ├── DheViewerScreen.kt
+            │   │       ├── HomeScreen.kt
+            │   │       ├── StudioIcons.kt
+            │   │       └── theme/Theme.kt
             │   └── res/
-            │       ├── drawable/
-            │       │   ├── ic_launcher_background.xml
-            │       │   └── ic_launcher_foreground.xml
-            │       ├── mipmap-anydpi/
-            │       │   ├── ic_launcher.xml
-            │       │   └── ic_launcher_round.xml
-            │       ├── mipmap-anydpi-v26/
-            │       │   ├── ic_launcher.xml
-            │       │   └── ic_launcher_round.xml
-            │       └── values/
-            │           ├── strings.xml                     # App name (`DHE Studio`)
-            │           └── themes.xml                      # Material dark action bar theme
             └── test/
-                └── java/
-                    └── com/
-                        └── example/
-                            └── dhepreviewer/
-                                └── parser/
-                                    ├── DheParserTest.kt    # Quadrant math, offset search, bias lock, sequins, 6-PATTA ++.DHE
-                                    └── DstExporterTest.kt  # 512B header, jump splitting, EOF & delta roundtrip check
+                └── java/com/example/dhepreviewer/parser/
+                    └── DheParserTest.kt
 ```
 
-### Ignored Files (`.gitignore`)
-The following generated, machine-local, binary, and editor paths are excluded from Git tracking:
-- **Gradle & Android build outputs:** `.gradle/`, `**/build/`, `local.properties`
-- **Android Studio / IntelliJ IDEA:** `.idea/`, `*.iml`, `*.ipr`, `*.iws`, `.navigation/`, `captures/`, `.externalNativeBuild/`, `.cxx/`
-- **Generated binaries & signing:** `*.apk`, `*.aab`, `*.ap_`, `*.dex`, `*.class`, `*.jks`, `*.keystore`
-- **OS / Editor artifacts:** `.DS_Store`, `Thumbs.db`, `*.swp`, `*~`
+---
+
+## 3. Core Parsing & Decoding Logic (`DheParser.kt` & `DheModels.kt`)
+
+### Header & Palette Extraction
+- Requires at least `256` bytes (`0x0100`).
+- Reads and validates little-endian `uint16` header fields:
+  - `0x00`: `headerWidthUnits > 0` (`2562` on the verified dress/border files)
+  - `0x02`: `headerHeightUnits > 0` (`7070` on the verified dress/border files)
+  - `0x10`: `rawColorCount in 1..256` with `0x1C + rawColorCount * 3 <= bytes.size` (`20` on the verified files); invalid metadata throws `"Unrecognized DHE variant: invalid header metadata."`
+- Extracts `colorCount` 3-byte `[R, G, B]` entries starting at `0x1C` (`28`), preserving all colors verbatim (including `#000000` and `#FFFFFF`).
+- **Color stops beyond `headerPalette.size`:** `resolveColor(headerPalette, colorIndex)` resolves indices `0 until headerPalette.size` from the header palette, and indices `>= headerPalette.size` by cycling through `FALLBACK_COLORS` (15 colors verified against `samples/6-PATTA ++/6-PATTA ++_DHE_1796953136497.pdf` Colors 21–35 and `samples/6-PATTA ++/DOC-20261211-WA0000.csv` `color_index` 20–28):
+  `#00CED1, #FF1493, #FFD700, #8B4513, #4682B4, #DCDCDC, #228B22, #FF6347, #8A2BE2, #00BFFF, #DC143C, #0080FF, #32CD32, #FF8C00, #9400D3`.
+
+### Dynamic Stream Profiling (`detectStreamProfile`)
+Because `.dhe` files rotate opcodes, change spacing layouts, and vary biases/EOF/long-offsets per file (`dhepreviewer-v4` moved away from `v3`'s single-file hardcoded tables), `DheParser` solves each file's parameters dynamically:
+1. **`detectTailEofAndBiases(bytes)`:** Scans the last `96` bytes for the longest alternating 2-byte run (`runLen >= 6`, `x != y`, both `< COORD_MODULUS = 61`) to extract `biasX`, `biasY`, `eofOffset`, and `eofOpcode` (`>= 61`).
+2. **`resolveStreamStart(bytes, eofOffset, biasX, biasY, colorCount)`:** Checks `CALIBRATED_STREAM_START` (`0x0538`) first when `(eofOffset - 0x0538) % 3 == 0` and `[b1, b2]` matches `{biasX, biasY}`; otherwise scans from `max(0x0100, 0x1C + colorCount * 3)` up to `+0x0600` for a 3-byte aligned record starting with `b0 >= 0x60` (`MIN_VALID_OPCODE`) and `{b1, b2} == {biasX, biasY}`.
+3. **`solveOpcodes(...)`:** Scans `0x01..0xFF` (`>= 4` records, adaptive high-frequency threshold, `>= 3` highOps) using two stages:
+   - **`solveTriadOpcodes(...)`:** Matches standard `T1: (+0x20, +0x40)` with either standard `T2: (+0x20, +0x33)` or alternate `T2: (+0x13, +0x33)` (`resolveAltT2Directions` satin-stitch cancellation), plus `T1`-only small motifs (`<= 6` highOps) and `findAlternatingJump` for below-`0x70` alternating jumps.
+   - **`solveOpcodesViaJumpGraph(...)`:** General fallback for non-triad opcode spacings (such as `17.DHE`): separates the 8 normal opcodes from sequins by unique short `(dy, dx)` delta count (`> 25`), finds the 4 alternating jump pairs, attaches `(n, n + 1)` and 1-sided twins, pins `(-1, +1)` via satin cancellation against `(+1, -1)`, and orders `(+1, +1)` vs `(-1, -1)`.
+4. **`calibrateLongOffsets(...)`:** Computes per-file `longSubA` / `longSubB` using `canonicalSubDiff` (mod-`49` jump diff votes) paired with dense histogram clusters in `90..109` (minus `70`), proportional ceiling-wrap detection (`hasCeilingStitchWrap`, `hasWrappedStitchBand`, `hasJumpCeilingWrap`), and `hasFullWrapJumpCeiling` (`61..79` wrapped `7.0 mm` ceiling + `+49` when both roles wrap past `109`, setting `wrapJumpRoleA` / `wrapJumpRoleB`).
+5. **Two-Tier Fallback & Validation (`parseInternal` / `parseWithLegacyFallback`):**
+   - If a header-valid file fails `detectStreamProfile`, `parse()` attempts `fallbackProfile(bytes)`; if at least `35%` of records (`MIN_FALLBACK_RECOGNIZED_PERCENT`) match known opcodes and `> 0` normal stitches decode, it opens best-effort and displays a canvas warning banner (`DheDesign.calibrationWarning`). Otherwise it rejects (`IllegalArgumentException`). Small legacy unit tests use `internal fun parseWithLegacyFallback(...)`.
+
+### 3-Byte Record, Coordinate State Machine & Jump Unwrapping
+Each record is `[b0, b1, b2]`:
+- **EOF:** `(b0 == 0x00 && b1 == 0x00 && b2 == 0x00)` or `b0 == profile.eofOpcode`.
+- **Alternating bias (`curBias`)**: starts at `profile.initialBias` (bytes at `streamStart + 1` and `streamStart + 2` give `(initialBias, alternateBias)`), toggling `initialBias ↔ alternateBias` after every coordinate byte `< COORD_MODULUS` (`61`). `curBias` advances on **every** non-EOF record (including color changes, sequins, and null/padding movement records).
+- **Coordinate decoding (`decodeCoordByte(byteVal, bias, isY, profile)`):**
+  - If `byteVal < 61` (`COORD_MODULUS`): `floorMod(byteVal - curBias, 61)`, and `curBias` toggles `initialBias ↔ alternateBias`.
+  - If `byteVal >= 61` (long displacement): `curBias` does **not** toggle, and subtraction swaps `profile.longSubA` / `profile.longSubB` between `b1` (Y) and `b2` (X):
+    - `b1` (Y): `bias == initialBias -> byteVal - longSubA`, `bias == alternateBias -> byteVal - longSubB`
+    - `b2` (X): `bias == initialBias -> byteVal - longSubB`, `bias == alternateBias -> byteVal - longSubA`
+- **Multi-step jump unwrapping (`unwrapJumpChainLongDeltas`):**
+  - Multi-step jumps exceeding `7.0 mm` (`70`) wrap modulo `49` (`LONG_WRAP_MODULUS`) into `61..109`. On consecutive same-sign jump chains where a neighbor has raw delta `>= 70`, wrapped long displacements (`absDelta + 49 <= 109`) add `49` (trailing normal stitches after a jump cap unwrap at `<= 78`). Uses an immutable snapshot of raw deltas to avoid cascading.
+- **Leading non-stitch trimming & null filtering:**
+  - Movement records matching `(initialBias, alternateBias)` or `(alternateBias, initialBias)` are null/padding records: `curBias` advances normally, but no movement or `StitchPoint` is emitted. Color-change and sequin records with that payload are **not** skipped.
+  - When `profile.isAutoCalibrated` is true, records prior to the first `StitchType.STITCH` are trimmed before accumulating coordinates; `reportedStart` reports `findFirstNormalRecordOffset(bytes, profile)`.
+- **Units & Coordinate System:**
+  - Raw displacements are in `0.1 mm` units (`* 0.1f`).
+  - `x += (dxSign * absDx) * 0.1f`
+  - `y -= (dySign * absDy) * 0.1f` (negated for screen Y-down coordinates; CSV uses `+Y` upward).
+
+### Default Profile Opcode Reference (used as fallback & observed on `6-PATTA ++.DHE`)
+| Category | Opcodes (`b0`, default profile) | Behavior (auto-calibrated per file on real `.dhe` inputs) |
+|---|---|---|
+| **Stitch (`STITCH`)** | `0x79, 0xB2` (`+dx, +dy`)<br>`0x7F, 0x99` (`-dx, +dy`)<br>`0x9F, 0xB9` (`+dx, -dy`)<br>`0xC6, 0xD9` (`-dx, -dy`) | Moves `(x, y)` and emits `StitchType.STITCH`. |
+| **Jump (`JUMP`)** | `0x7A, 0xB3` (`+dx, +dy`)<br>`0x80, 0x9A` (`-dx, +dy`)<br>`0xE6, 0xF9` (`+dx, -dy`)<br>`0xC7, 0xDA` (`-dx, -dy`) | Moves `(x, y)` and emits `StitchType.JUMP`. |
+| **Color Change** | `0x84, 0x82, 0xBD, 0xBB` | Zero-delta opcode; increments `colorIndex`, resolves next color, emits `StitchType.COLOR_CHANGE` at `(x, y)`. |
+| **Sequin / Special** | `0xD0, 0xFC` | Zero needle movement; emits `StitchType.SEQUIN` at current `(x, y)` (even when payload is the bias pair). |
+| **Null / Padding Payload** | Any solved movement opcode with `(b1, b2) == (initialBias, alternateBias)` or `(alternateBias, initialBias)` | Updates `curBias` from `b1, b2` without moving `(x, y)` or emitting a `StitchPoint`. Color-change and sequin records with that payload are not skipped. |
+| **EOF** | `0x00 0x00 0x00` or `profile.eofOpcode` (`0xF1` default) | Stops stream decoding. |
+
+### Bounds Calculation
+- `computeBounds` computes `minX..maxX` and `minY..maxY` across `STITCH` and `SEQUIN` points (excluding long out-of-band jump sweeps).
 
 ---
 
-## 3. Verified `.dhe` Binary Specification (Reverse-Engineered Findings)
+## 4. Verification Against Samples & AVD Runs
 
-All findings below were verified against real sample file `samples/6-PATTA ++.DHE` and visual/device renders.
+1. **`samples/6-PATTA ++/6-PATTA ++.DHE`** (verified by `DheParserTest` and AVD):
+   - **Decoded counts & dimensions:** `228,306` normal stitches (`56` null/padding `(35, 41)` movement records excluded), `1,217` jumps, `10,992` sequins, `47` color changes (`48` colors), `229,571` total non-sequin points including start (`228,306 + 1,217 + 47 + 1`), bounds `414.2 × 1123.8 mm`.
+   - **Aggregate path statistics:** total jump length `815.3 cm`, longest jump `7.0 mm`, total stitch (non-jump) path length `695.1 m`.
+   - **Partial CSV ground truth (`samples/6-PATTA ++/DOC-20261211-WA0000.csv`):**
+     - `DOC-20261211-WA0000.csv` is a **partial export** from the reference app containing only the first ~57% of the stream (`131,449` rows, color indices `0..28`).
+     - `DheParserTest` (`matches reference CSV deltas and color changes across all CSV rows when available`) verifies **all `131,449` CSV rows** match in `type`, `colorIndex`, and `(x, y)` within `0.15 mm` (`0` mismatches).
+   - **Reference screenshots & PDF (`Screenshot_20261211_070725.jpg`, `Screenshot_20261211_070813.jpg`, `6-PATTA ++_DHE_1796953136497.pdf`):** exact match on points, 48 thread colors (including `#0080FF`), bounds, jump length, longest jump, and stitch path length.
+2. **`154_TOP++++.DHE`** (verified live on `Small_Phone` AVD against `samples/154 TOP__/` reference):
+   - **Decoded on AVD:** bounds `702.2 × 1197.4 mm`, `58,150` normal stitches, `878` jumps, `14,378` sequins, `0` color changes (exact match to reference bounds `702.2 × 1197.4 mm` and `878` jumps; clean motif/border render).
+3. **`130_TOP+HALKI.DHE`** (verified live on `Small_Phone` AVD against `samples/130 TOP_HALKI/` reference):
+   - **Decoded on AVD:** bounds `818.3 × 1078.7 mm`, `41,187` normal stitches, `1,061` jumps, `16,822` sequins, `0` color changes (clean paisley/border render; reference screenshots show `818.3 × 1079.9 mm`, `1,063` jumps, and `1` color change — a ~`1.2 mm` Y / `2` jump / `1` color-change delta).
+4. **`8-CENTER.DHE`** (verified live on `Small_Phone` AVD):
+   - **Decoded on AVD:** clean 3-panel suit render — bounds `774.3 × 793.3 mm`, `82,326` stitches, `869` jumps, `11,877` sequins, `15` color changes.
+5. **`9.DHE` & `16.DHE`** (verified live on `Small_Phone` AVD):
+   - **Decoded on AVD:** clean 3-panel dress render — bounds `767.7 × 811.3 mm`, `95,145` stitches, `869` jumps, `8,937` sequins, `15` color changes.
+6. **`12.DHE`** (verified live on `Small_Phone` AVD):
+   - **Decoded on AVD:** clean 3-panel dress render — bounds `725.8 × 733.9 mm`, `99,148` stitches, `768` jumps, `8,304` sequins, `15` color changes (solved via alternate `(+0x13, +0x33)` `T2` layout, `0x6E`/`0x92` jump alternation, and wrapped `(46, 27)` stitches).
+7. **`17.DHE`** (verified live on `Small_Phone` AVD):
+   - **Decoded on AVD:** clean 3-panel dress render — bounds `750.6 × 739.2 mm`, `101,493` stitches, `1,252` jumps, `11,597` sequins, `15` color changes (solved via `solveOpcodesViaJumpGraph` and dual `hasFullWrapJumpCeiling` with `subA = 43, subB = 46`).
 
-### 3.1 Header (`0x0000`–`0x00FF`, minimum 256 bytes)
-| Offset | Type | Field | Notes |
-| --- | --- | --- | --- |
-| `0x00..0x01` | `uint16 LE` | `headerWidthUnits` | Design width extent (`2562` in `6-PATTA ++.DHE`) |
-| `0x02..0x03` | `uint16 LE` | `headerHeightUnits` | Design height extent (`7070` in `6-PATTA ++.DHE`) |
-| `0x10..0x11` | `uint16 LE` | `colorCount` | Number of colors in header palette, clamped `1..256` (`20` in `6-PATTA ++.DHE`) |
-| `0x1C` onward | `3 * colorCount` bytes | RGB Palette | Consecutive `[R, G, B]` triplets. Read every color directly into `Color(r, g, b)` — do **not** skip `#000000` or `#FFFFFF` |
-| After palette (`28 + 3 * colorCount`) | `0x20` padding | Header padding | ASCII space (`0x20`) padding up to `0x0100` |
-
-### 3.2 Stream Start Discovery (`findStreamStartOffset`)
-- After `0x0100`, real files contain repeating filler bytes (e.g., `08 03 06 37 11 35` around `0x0140..0x0527`) and initial positioning bytes before the stitch records start.
-- `DheParser.findStreamStartOffset` scans forward starting at `0x0568` (`CALIBRATED_STREAM_SEARCH_OFFSET`) for the first byte in `STREAM_START_OPCODES` (`0x79, 0x7F, 0x99, 0x9F, 0xB2, 0xB9, 0xC6, 0xD9, 0x7A, 0xB3, 0x80, 0x9A, 0xE6, 0xF9, 0xC7, 0xDA`).
-- If the file is smaller than `0x0568 + 2` (e.g., compact synthetic unit tests), it falls back to `0x0100` (`DEFAULT_HEADER_SIZE`).
-
-### 3.3 3-Byte Coordinate Stream (`[b0, b1, b2]`) — Crucial Decoder Rules
-
-Earlier attempts failed on real hardware with `+27,701.2 mm` X-drift because of three subtle encoding rules that are now solved and implemented in `DheParser.decodeStitchStream`:
-
-1. **Single Alternating Bias (`curBias`), NOT fixed Y/X biases:**
-   - The decoder maintains **one** bias variable `var curBias = 35` (`INITIAL_BIAS = 35`, `ALTERNATE_BIAS = 41`).
-   - Decode `absDy` from `b1` using `curBias`, then **if `b1 < 0x40`, flip `curBias` (`35 ↔ 41`)**.
-   - Next, decode `absDx` from `b2` using the updated `curBias`, then **if `b2 < 0x40`, flip `curBias` (`35 ↔ 41`)**.
-   - **Critical invariant:** `b1` and `b2` MUST update `curBias` on **every non-EOF triplet**, including `0x84` color changes, `0xD0`/`0xFC` sequins, and unhandled/no-op opcodes. Skipping bias updates on control triplets desynchronizes `curBias` for the remainder of the stream.
-
-2. **Threshold `0x40` separates modular short deltas from direct long deltas (`decodeCoordByte`):**
-   - If `byteVal < 0x40`: `Math.floorMod(byteVal - curBias, 61)` (short wrapped magnitude in `0.1 mm` units).
-   - If `byteVal >= 0x40`: `byteVal - curBias` **directly without `% 61`** (long jump magnitudes such as `0x5D..0x6C`, while keeping `curBias` un-flipped for the next coordinate byte).
-
-3. **Coordinate Integration:**
-   - Movements scale from `0.1 mm` to millimeters and invert Y for Compose screen coordinates:
-     - `x += (dxSign * absDx) * 0.1f`
-     - `y -= (dySign * absDy) * 0.1f`
-
-4. **Verified Opcode Table (`b0`):**
-   | Opcode(s) (`b0`) | Event (`StitchType`) | Sign / Behavior |
-   | --- | --- | --- |
-   | `0x79`, `0xB2` | `STITCH` | `(+absDx, +absDy)` |
-   | `0x7F`, `0x99` | `STITCH` | `(-absDx, +absDy)` |
-   | `0x9F`, `0xB9` | `STITCH` | `(+absDx, -absDy)` |
-   | `0xC6`, `0xD9` | `STITCH` | `(-absDx, -absDy)` |
-   | `0x7A`, `0xB3` | `JUMP` | `(+absDx, +absDy)` (updates `x, y`) |
-   | `0x80`, `0x9A` | `JUMP` | `(-absDx, +absDy)` (updates `x, y`) |
-   | `0xE6`, `0xF9` | `JUMP` | `(+absDx, -absDy)` (updates `x, y`) |
-   | `0xC7`, `0xDA` | `JUMP` | `(-absDx, -absDy)` (updates `x, y`) |
-   | `0x84` | `COLOR_CHANGE` | `(0, 0)` delta; advances `colorIndex = (colorIndex + 1) % activePalette.size` (header palette + 15-color `FALLBACK_COLORS` cycle) |
-   | `0xD0`, `0xFC` | `SEQUIN` | `(0, 0)` delta; marks sequin at current `(x, y)` |
-   | `0x00 0x00 0x00` **or** `b0 == 0xF1` | **EOF** | Stops decoding immediately before trailing file padding |
-   | Other (e.g., zero-delta markers) | Skip | Updates `curBias` from `b1, b2`, then continues |
-
-### 3.4 Verified Ground Truth Metrics for `samples/6-PATTA ++.DHE`
-- **Header Extents:** `2562 × 7070`
-- **Header Colors:** `20` (notably `#009900` at #0, `#FFFFFF` at #12, `#000000` at #13, `#7E7EFF` at #19)
-- **Stream Start Offset:** `0x0568` (`streamByteLength = 721880`)
-- **Decoded Counts:** `228,362` normal stitches, `1,217` jumps, `10,992` sequins (`9` `0x84` color changes)
-- **Decoded Bounds:** `~432.1 × 1072.4 mm` (renders visually as 8 stacked floral embroidery border panels)
+### Known Limits
+- **Eight-sample empirical calibration:** Auto-calibration heuristics (`solveTriadOpcodes`, `solveOpcodesViaJumpGraph`, `COORD_MODULUS = 61`, `LONG_WRAP_MODULUS = 49`) are derived from `6-PATTA ++`, `154_TOP`, `130_TOP`, `8-CENTER`, `9`, `12`, `16`, and `17`. Unseen variants with completely novel header formats or `< 6`-byte EOF bias padding fall back to `fallbackProfile()` (`calibrationWarning` shown if `>= 35%` of records match default opcodes) or throw `"Unrecognized DHE variant"`.
+- **`130_TOP+HALKI.DHE` minor delta:** Remains at ~`1.2 mm` Y height (`1078.7` vs `1079.9 mm`), `1061` vs `1063` jumps, and `0` vs `1` color change vs reference.
+- **Third-party reference:** Reference screenshots/CSVs come from a third-party viewer, not emCAD itself.
+- **Optional `154_TOP` real-file unit test:** `154_TOP++++.DHE` is not checked into `samples/154 TOP__/`, so `parses 154_TOP rotated opcodes and matches reference CSV when available` returns early in `0.001s` during unit runs unless the binary is placed there.
+- **Partial row-level coverage on `6-PATTA ++`:** Rows `131,449` onward remain validated by aggregate statistics.
 
 ---
 
-## 4. What We Built, Fixed & Verified
+## 5. Build, Test, and Run
 
-### Code & Architecture Summary
-- **`model/DheModels.kt`**:
-  - `StitchType` (`STITCH`, `JUMP`, `COLOR_CHANGE`, `SEQUIN`), `StitchPoint`, `DesignBounds` (`widthMm`, `heightMm`, `centerX`, `centerY`), `DheDesign` (includes header metadata `headerWidthUnits`, `headerHeightUnits`, `colorCount`, `streamStartOffset`, `streamByteLength`, `isCoordinateDecoderReady`).
-- **`parser/DheParser.kt`**:
-  - Complete header/palette extraction + calibrated stream search + bias-aware 3-byte decoder (`decodeStitchStream`, `decodeCoordByte`, `toggleBias`) + bounds calculation over `StitchType.STITCH` points (`computeBounds`).
-- **`parser/DstExporter.kt`**:
-  - Converts `DheDesign` to Tajima `.dst`: builds 512-byte ASCII header (`LA:`, `ST:`, `CO:`, `+X:`, `-X:`, `+Y:`, `-Y:`, `AX:`, `AY:`, `MX:`, `MY:`, `PD:`), converts `y` back to Tajima Y-up (`targetY = (-stitch.y * 10f).roundToInt()`), splits moves exceeding `MAX_STEP_UNITS = 121` (`12.1 mm`) into balanced-ternary jumps, writes `0x00 0x00 0xC3` on `COLOR_CHANGE`, ignores `SEQUIN` moves, and terminates with `0x00 0x00 0xF3`.
-- **`ui/DheCanvas.kt`**:
-  - `buildRenderCache(design, maxIdx)` batches contiguous same-color `STITCH` segments into `Path` objects, aggregates `JUMP` segments into a single `jumpPath`, and collects `SEQUIN` centers.
-  - Uses `minVisibleWorldWidth = 1.25f / effectiveScale` and switches to `StrokeCap.Butt` + `StrokeJoin.Bevel` when zoomed out (`effectiveScale < 1f`) so thin/dense stitches stay crisp at full-design zoom without blurry caps.
-  - Displays an informational fallback card when `!design.isCoordinateDecoderReady || design.stitches.isEmpty()`.
-- **`ui/DheControlPanel.kt` & `ui/DheViewerScreen.kt`**:
-  - Top bar displays `"DHE Studio"`, loaded filename, and `"Open .dhe"` SAF button.
-  - Panel displays `Header Extents`, `Colors`, `Payload`, `Bounds` (`mm`), `Stitches`, `Jumps`, `Sequins`, horizontally scrollable `Extracted Palette` swatch cards (tap to inspect `#index` and `#RRGGBB`), toggle chips (`Jumps`, `Sequins`), `"Reset View"`, `"Export .DST"`, and a `Slider` to scrub `0%..100%` of stitches (`progress`).
-- **`AndroidManifest.xml` & `MainActivity.kt`**:
-  - Removed `android:pathPattern` from `content://` `ACTION_VIEW` filters (WhatsApp/Downloads URIs have no file extension).
-  - Kept `file://` `.dhe`/`.dha` filters and added `singleTask` + `onNewIntent` so tapping new `.dhe` files while already running reloads immediately.
-- **`app/build.gradle.kts` & `DheParserTest.kt`**:
-  - Added `testImplementation("junit:junit:4.13.2")` so unit tests compile and execute cleanly.
-  - Expanded `DheParserTest.kt` to test quadrants, modular wrap, fallback colors, `0x0568` offset discovery, `curBias` lock across `>= 0x40` jumps, `0xFC`/`0xD0` sequins, `0xF1` EOF, and full verification against `samples/6-PATTA ++.DHE`.
-
-### Latest Verification Status (2026-12-11)
-- **Unit tests & Debug APK:** `.\gradlew.bat testDebugUnitTest assembleDebug --offline` passed (`BUILD SUCCESSFUL`).
-- **On-device validation (`RZ8W90JC21X`):** Installed `DHEPreviewer\app\build\outputs\apk\debug\app-debug.apk` cleanly (`Success`), opened `6-PATTA ++.DHE`, and confirmed on live screenshot that all 8 floral border strips render accurately (`Bounds: 432.1×1072.4 mm`, `Stitches: 228362`, `Jumps: 1217`, `Sequins: 10992`, `Colors: 20`).
-
----
-
-## 5. Setup, Build, Test & Deploy Guide (New PC)
-
-1. **Check `DHEPreviewer/local.properties`:**
-   Update `sdk.dir` to match the Android SDK location on the office PC (or open `DHEPreviewer/` in Android Studio once so it updates `local.properties` automatically):
-   ```properties
-   sdk.dir=C\:\\Users\\<USER>\\AppData\\Local\\Android\\Sdk
-   ```
-2. **Run Unit Tests & Build Debug APK (Windows PowerShell):**
-   ```powershell
+From `DHEPreviewer/`:
+1. Ensure `DHEPreviewer/local.properties` sets `sdk.dir=<path-to-android-sdk>` (e.g. `/Users/user/Library/Android/sdk` on macOS).
+2. Ensure `JAVA_HOME` points to JDK 17–21 (e.g. `/usr/local/opt/java/libexec/openjdk.jdk/Contents/Home`).
+3. Run tests and build/install:
+   ```bash
    cd DHEPreviewer
-   .\gradlew.bat testDebugUnitTest assembleDebug
+   ./gradlew testDebugUnitTest assembleDebug
+   ./gradlew installDebug
    ```
-   Output APK: `DHEPreviewer\app\build\outputs\apk\debug\app-debug.apk`
-3. **Install & Launch on Connected Android Phone via ADB:**
-   ```powershell
-   adb devices
-   adb install -r DHEPreviewer\app\build\outputs\apk\debug\app-debug.apk
-   adb shell am start -n com.example.dhepreviewer/.MainActivity
-   ```
-
----
-
-## 6. Notes & Potential Next Work for the Next Agent
-
-- **`README.md` cleanup:** `README.md` line 7 still mentions *"Reads all 16 four-byte header color slots"* from an earlier draft. The real verified implementation in `DheParser.kt` reads variable `uint16 LE` `colorCount` at `0x10` followed by `3`-byte `[R, G, B]` entries starting at `0x1C`.
-- **Expanding `.dhe` format coverage:** While `samples/6-PATTA ++.DHE` (228k stitches, 8 border strips) decodes cleanly end-to-end, additional real `.dhe` / `.dha` files from different embroidery machines/digitizers should be tested to check:
-  - Whether any unhandled opcodes appear in other files (anything currently hitting `else -> continue` in `DheParser.decodeStitchStream`).
-  - Whether designs with trim/stop/appliqué codes or smaller headers start at different offsets before `0x0568`.
-- **`.dst` export UX / fidelity:** `DstExporter` converts stitches/jumps/color changes cleanly in unit tests (`DstExporterTest`); testing exported `.dst` files on an embroidery machine or desktop viewer with real `6-PATTA ++.DHE` exports is a great next validation step (and optionally exposing progress/sharing UX after `.dst` creation).
+4. Unit test suite (`app/src/test/java/com/example/dhepreviewer/parser/DheParserTest.kt`): `16` tests run (`0` failures, `0` skipped in XML report), covering `6-PATTA ++.DHE` header/CSV/aggregate checks, invalid-header rejection, fallback-warning vs stream rejection, `T1`-only calibration, rotated/alternate `(+0x13, +0x33)` `T2` layouts, jump-graph non-triad opcode solving, custom biases, mod-`49` `canonicalSubDiff`, and dual full-wrap `+49` jump unwrapping; the optional real-file `154_TOP` test returns early when `154_TOP++++.DHE` is absent from `samples/154 TOP__/`.

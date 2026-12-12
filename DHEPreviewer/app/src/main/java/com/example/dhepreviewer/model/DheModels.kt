@@ -37,10 +37,12 @@ data class DheDesign(
     val normalStitchCount: Int,
     val jumpCount: Int,
     val specialCount: Int,
+    val colorChangeCount: Int = 0,
     val headerWidthUnits: Int = 0,
     val headerHeightUnits: Int = 0,
     val colorCount: Int = palette.size,
     val streamStartOffset: Int = 0,
     val streamByteLength: Int = 0,
-    val isCoordinateDecoderReady: Boolean = stitches.isNotEmpty()
+    val isCoordinateDecoderReady: Boolean = stitches.isNotEmpty(),
+    val calibrationWarning: String? = null
 )
