@@ -6,6 +6,8 @@ import java.io.File
 import kotlin.math.hypot
 import kotlin.math.max
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -72,7 +74,7 @@ class DheParserTest {
             0x79, 50, 50
         )
 
-        val design = DheParser.parse("test.dhe", header + records)
+        val design = DheParser.parseWithLegacyFallback("test.dhe", header + records)
 
         assertEquals(100, design.headerWidthUnits)
         assertEquals(200, design.headerHeightUnits)
@@ -117,7 +119,7 @@ class DheParserTest {
         val stitch = byteArrayOf(0xB2.toByte(), 36, 42) // dx=+1, dy=+1 -> x=0.1, y=-0.1
         val eof = byteArrayOf(0x00, 0x00, 0x00)
 
-        val design = DheParser.parse("offset.dhe", header + preFiller + positioning + stitch + eof)
+        val design = DheParser.parseWithLegacyFallback("offset.dhe", header + preFiller + positioning + stitch + eof)
 
         assertEquals(0x0568 + 3, design.streamStartOffset)
         assertEquals(1, design.normalStitchCount)
@@ -282,7 +284,7 @@ class DheParserTest {
             0x79, 45, 46
         )
 
-        val design = DheParser.parse("jumps_sequins.dhe", header + records)
+        val design = DheParser.parseWithLegacyFallback("jumps_sequins.dhe", header + records)
 
         assertEquals(5, design.stitches.size)
         assertEquals(1, design.normalStitchCount)
@@ -331,7 +333,7 @@ class DheParserTest {
             0x00, 0x00, 0x00
         )
 
-        val design = DheParser.parse("null_payload.dhe", header + records)
+        val design = DheParser.parseWithLegacyFallback("null_payload.dhe", header + records)
 
         assertEquals(3, design.stitches.size)
         assertEquals(2, design.normalStitchCount)
@@ -507,5 +509,170 @@ class DheParserTest {
         val wrappedStep = jumps[8]
         val beforeWrapped = jumps[7]
         assertEquals(7.3f, wrappedStep.x - beforeWrapped.x, 0.01f)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `rejects file with invalid header color count`() {
+        val header = createHeader(widthUnits = 100, heightUnits = 200, colors = emptyList())
+        DheParser.parse("zero_colors.dhe", header + ByteArray(2000))
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `rejects unrecognized binary stream instead of falling back silently`() {
+        val header = createHeader(widthUnits = 100, heightUnits = 200, colors = listOf(Color.Red))
+        val randomBytes = ByteArray(2048) { ((it * 37 + 13) and 0xFF).toByte() }
+        DheParser.parse("garbage.dhe", header + randomBytes)
+    }
+
+    @Test
+    fun `solves alternate (+0x13, +0x33) T2 layout, alternating below-0x70 jump, and wrapped (46, 27) stitches`() {
+        val header = createHeader(widthUnits = 200, heightUnits = 300, colors = listOf(Color.Green, Color.Blue))
+        val filler = ByteArray(0x0538 - 0x0100) { 0x06 }
+
+        // Biases (60, 37), longSubA = 46, longSubB = 27 (subDiff = +19), EOF = 0xDB
+        // T1: 0x71 (++), 0x91 (-+), 0xb1 (+-) | jumps: 0x72, 0x92
+        // T2 (+0x13, +0x33): 0x8d (+-), 0xa0 (++), 0xc0 (-+) | jumps: 0xa1, 0x6e (<0x70 alternating with 0x92)
+        // mm: 0xc3, 0xd7 | j--: 0xc4, 0xd8 | j+-: 0xe3, 0xf7 | sequins: 0xce, 0xf9 | cc: 0x7f
+        val stream = ArrayList<Byte>()
+        fun addRec(b0: Int, b1: Int, b2: Int) {
+            stream.add(b0.toByte())
+            stream.add(b1.toByte())
+            stream.add(b2.toByte())
+        }
+
+        // 0x0538 null record with (60, 37)
+        addRec(0x72, 60, 37)
+        // Alternating (-+, +-) satin stitches so 0x8d disambiguates against 0x91 (-+) and 0xc0 against 0xb1 (+-)
+        repeat(20) {
+            addRec(0x91, 47, 47) // cb=60: dy=48? Use (37->48=11? 60->b1=10=>dy=11, bx=37->b2=47=>dx=10)
+            addRec(0x8d, 10, 47) // cancels back-and-forth with 0x91!
+            addRec(0xb1, 10, 47)
+            addRec(0xc0, 10, 47)
+            addRec(0x71, 1, 38)
+            addRec(0xa0, 1, 38)
+            addRec(0xc3, 1, 38)
+            addRec(0xd7, 1, 38)
+            addRec(0xce, 60, 37)
+            addRec(0xf9, 60, 37)
+        }
+        // Populate paired jumps + alternating 0x6e <-> 0x92 jumps (cb flips twice per short record -> stays 60)
+        addRec(0x72, 1, 38)
+        addRec(0xa1, 1, 38)
+        addRec(0xc4, 1, 38)
+        addRec(0xd8, 1, 38)
+        addRec(0xe3, 1, 38)
+        addRec(0xf7, 1, 38)
+        repeat(4) {
+            addRec(0x92, 1, 38)
+            addRec(0x6e, 1, 38)
+        }
+        // Color change with (60, 37)
+        addRec(0x7f, 60, 37)
+
+        // Heavy normal long stitch wall on roleA (107..109 and wrapped 61..66 -> 61..68) + roleB (88..100 -> 61..73)
+        repeat(20) {
+            addRec(0x71, 37, 107) // by=60->0(37), bx=37(roleA)->107-46=61, stays 37
+            addRec(0xc3, 60, 88)  // by=37->23? No: b1=37 (<61->60) or use b1=60 (<61->60 if cb=37 -> dy=23)
+        }
+        // Restore cb=60 cleanly: above ended cb=60! Verify: 10* (37->37, 60->60):
+        // Iteration 0 started cb=60: b1=37->cb=37, b2=107>=61->cb=37; next b1=60->cb=60, b2=88>=61->cb=60! Exact!
+        // Add wrapped roleA stitches (b2=66 -> 66+49-46 = 69 = 6.9mm) and normal roleB (b2=89 -> 89-27 = 62)
+        repeat(20) {
+            addRec(0x71, 37, 66) // cb=60: by=60(37->37), bx=37(roleA): 66+49-46=69, stays 37
+            addRec(0x71, 60, 89) // cb=37: by=37(60->60), bx=60(roleB): 89-27=62, stays 60
+        }
+        // Long jump chain establishing subDiff = +19, hasJumpWrap = true, maxDenseB = 97 (27+70), wrapped roleA = 65/66:
+        repeat(5) {
+            addRec(0x72, 37, 108) // bx=37 (roleA) -> 108-46 = 62, stays 37
+            addRec(0xa1, 60, 89)  // bx=60 (roleB) -> 89-27 = 62, stays 60
+        }
+        repeat(5) {
+            addRec(0x72, 37, 65)  // bx=37 (roleA) -> 65+49-46 = 68, stays 37
+            addRec(0xa1, 60, 95)  // bx=60 (roleB) -> 95-27 = 68, stays 60
+        }
+        repeat(5) {
+            addRec(0x72, 37, 67)  // bx=37 (roleA) -> 67+49-46 = 70, stays 37
+            addRec(0xa1, 60, 97)  // bx=60 (roleB) -> 97-27 = 70, stays 60
+        }
+        addRec(0x72, 37, 65) // bx=37 (roleA) -> 68, stays 37
+        addRec(0xa1, 60, 97) // bx=60 (roleB) -> 70, stays 60
+        addRec(0x72, 37, 66) // bx=37 (roleA) -> 66+49-46 = 69, stays 37
+
+        // Return cb=60 via short Y + long: already stays 37 -> flip once:
+        addRec(0x71, 60, 108) // cb=37->b1=60(cb->60), b2=108(long, cb stays 60)
+
+        stream.add(0xDB.toByte())
+        repeat(4) {
+            stream.add(37.toByte())
+            stream.add(60.toByte())
+        }
+
+        val design = DheParser.parse("alt_t2_wrapped.dhe", header + filler + stream.toByteArray())
+        assertEquals(241, design.normalStitchCount)
+        assertEquals(47, design.jumpCount)
+        assertEquals(40, design.specialCount)
+        assertEquals(1, design.colorChangeCount)
+        // Last jump (roleA b2=66) must unwrap to +6.9mm instead of +2.0mm:
+        val jumps = design.stitches.filter { it.type == StitchType.JUMP }
+        assertEquals(6.9f, jumps.last().x - jumps[jumps.size - 2].x, 0.01f)
+        assertNull(design.calibrationWarning)
+    }
+
+    @Test
+    fun `calibrates simple T1-only DHE motif with fewer than 8 high-frequency opcodes`() {
+        val header = createHeader(widthUnits = 150, heightUnits = 150, colors = listOf(Color.Green))
+        val filler = ByteArray(0x0538 - 0x0100) { 0x06 }
+        val stream = ArrayList<Byte>()
+        fun addRec(b0: Int, b1: Int, b2: Int) {
+            stream.add(b0.toByte())
+            stream.add(b1.toByte())
+            stream.add(b2.toByte())
+        }
+
+        // Start null record at 0x0538 with bias pair (35, 41)
+        addRec(0x7A, 35, 41)
+        // Simple 4-quadrant motif using only T1 (0x79, 0x99, 0xB9) + mm (0xC6) + 1 jump (0xC7)
+        repeat(10) {
+            addRec(0x79, 38, 43) // curBias 35 -> dy=3(->41), dx=2(->35)
+            addRec(0x99, 38, 43)
+            addRec(0xB9, 38, 43)
+            addRec(0xC6, 38, 43)
+        }
+        addRec(0xC7, 38, 43)
+        stream.add(0xF1.toByte())
+        repeat(3) {
+            stream.add(35.toByte())
+            stream.add(41.toByte())
+        }
+
+        val design = DheParser.parse("t1_only.dhe", header + filler + stream.toByteArray())
+        assertNull(design.calibrationWarning)
+        assertEquals(40, design.normalStitchCount)
+        assertEquals(1, design.jumpCount)
+    }
+
+    @Test
+    fun `falls back with warning instead of rejecting valid-opcode DHE missing tail EOF padding`() {
+        val header = createHeader(widthUnits = 150, heightUnits = 150, colors = listOf(Color.Blue))
+        val filler = ByteArray(0x0568 - 0x0100) { 0x06 }
+        val stream = ArrayList<Byte>()
+        fun addRec(b0: Int, b1: Int, b2: Int) {
+            stream.add(b0.toByte())
+            stream.add(b1.toByte())
+            stream.add(b2.toByte())
+        }
+
+        repeat(10) {
+            addRec(0x79, 38, 43)
+            addRec(0x99, 38, 43)
+            addRec(0xB9, 38, 43)
+            addRec(0xC6, 38, 43)
+        }
+        // Ends cleanly with 00 00 00 instead of 6+ byte alternating bias tail
+        addRec(0x00, 0x00, 0x00)
+
+        val design = DheParser.parse("no_tail_valid.dhe", header + filler + stream.toByteArray())
+        assertNotNull(design.calibrationWarning)
+        assertEquals(40, design.normalStitchCount)
     }
 }

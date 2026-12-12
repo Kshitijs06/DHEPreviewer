@@ -43,5 +43,6 @@ data class DheDesign(
     val colorCount: Int = palette.size,
     val streamStartOffset: Int = 0,
     val streamByteLength: Int = 0,
-    val isCoordinateDecoderReady: Boolean = stitches.isNotEmpty()
+    val isCoordinateDecoderReady: Boolean = stitches.isNotEmpty(),
+    val calibrationWarning: String? = null
 )
