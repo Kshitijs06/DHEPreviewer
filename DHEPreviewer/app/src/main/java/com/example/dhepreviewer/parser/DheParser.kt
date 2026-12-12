@@ -651,11 +651,13 @@ object DheParser {
                 }
                 if (prevJump) {
                     if (b1 >= COORD_MODULUS && prevB1 >= COORD_MODULUS && by != prevBy) {
-                        val diff = if (prevBy == initialBias) prevB1 - b1 else b1 - prevB1
+                        val rawDiff = if (prevBy == initialBias) prevB1 - b1 else b1 - prevB1
+                        val diff = canonicalSubDiff(rawDiff)
                         diffVotes[diff] = (diffVotes[diff] ?: 0) + 1
                     }
                     if (b2 >= COORD_MODULUS && prevB2 >= COORD_MODULUS && bx != prevBx) {
-                        val diff = if (bx == alternateBias) b2 - prevB2 else prevB2 - b2
+                        val rawDiff = if (bx == alternateBias) b2 - prevB2 else prevB2 - b2
+                        val diff = canonicalSubDiff(rawDiff)
                         diffVotes[diff] = (diffVotes[diff] ?: 0) + 1
                     }
                 }
@@ -682,6 +684,15 @@ object DheParser {
         }
         val subB = subA - subDiff
         return subA to subB
+    }
+
+    /**
+     * Maps raw bias-pair diff onto signed modulo [LONG_WRAP_MODULUS] (`-24..+24`) so
+     * mod-49 wrapped jump bytes unify with unwrapped diffs (e.g. `+40` -> `-9`).
+     */
+    private fun canonicalSubDiff(rawDiff: Int): Int {
+        val half = LONG_WRAP_MODULUS / 2
+        return Math.floorMod(rawDiff + half, LONG_WRAP_MODULUS) - half
     }
 
     private fun findMaxDenseClusterByte(histogram: IntArray): Int? {

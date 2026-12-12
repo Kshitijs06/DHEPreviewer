@@ -451,4 +451,61 @@ class DheParserTest {
         assertEquals(0.1f, lastStitch.x - before62.x, 0.01f)
         assertEquals(-2.4f, lastStitch.y - before62.y, 0.01f)
     }
+
+    @Test
+    fun `canonicalizes wrapped mod-49 jump offset diffs during auto-calibration`() {
+        val header = createHeader(widthUnits = 200, heightUnits = 300, colors = listOf(Color.Green, Color.Blue))
+        val filler = ByteArray(0x0538 - 0x0100) { 0x06 }
+
+        // Biases (2, 60), true longSubA = 30, longSubB = 39 (subDiff = -9), EOF = 0xE5
+        val stream = ArrayList<Byte>()
+        fun addRec(b0: Int, b1: Int, b2: Int) {
+            stream.add(b0.toByte())
+            stream.add(b1.toByte())
+            stream.add(b2.toByte())
+        }
+
+        // Default-like rotated opcodes: T1 (0x7E, 0x9E, 0xBE), T2 (0x70, 0x90, 0xA3), mm (0xCD, 0xD5)
+        addRec(0x7F, 2, 60)
+        val stitchOps = listOf(0x7E, 0xA3, 0x70, 0x9E, 0x90, 0xBE, 0xCD, 0xD5)
+        repeat(8) {
+            for (op in stitchOps) addRec(op, 3, 1) // curBias=2 -> dy=1, dx=1
+        }
+        repeat(8) {
+            addRec(0xC4, 2, 60)
+            addRec(0xCC, 2, 60)
+        }
+        // Populate required +1 / detached jump opcodes
+        for (jOp in listOf(0x71, 0x9F, 0xCE, 0xD6, 0xED, 0xF5)) {
+            addRec(jOp, 3, 1)
+        }
+        // 5 consecutive long jumps alternating roleA=102..103 (dx=72..73) and WRAPPED roleB=63..64 (+49 -> 112..113, dx=73..74).
+        // Raw diff is +40 (`103 - 63`), which without mod-49 canonicalization beats `-9` and corrupts subB to `-5`.
+        // One cluster anchor at roleB=109 (70 + 39) gives maxDenseB = 109.
+        addRec(0xA4, 60, 109) // by=60->0(2), bx=2 (roleB)->109-39=70, stays 2
+        addRec(0x7F, 2, 102)  // by=2->0(60), bx=60 (roleA)->102-30=72, stays 60
+        repeat(4) {
+            addRec(0xA4, 60, 63)  // bx=2 (roleB)->wrapped 63+49-39=73
+            addRec(0x7F, 2, 103)  // bx=60 (roleA)->103-30=73
+        }
+        addRec(0x7E, 60, 2) // reset bias: by=60->0(2), bx=2->0(60)
+        // Return curBias=2 via short+long pair: b1=2 (dy=0, ->60), wait currently cb=2? No, above ended cb=60!
+        // Reset cb=60 -> b1=60 (dy=0, ->2), b2=3 (dx=1, ->60)... use two shorts to keep 2:
+        addRec(0x7E, 60, 2) // cb=60->b1=60(->2), b2=2(->60)
+        addRec(0x7E, 60, 61) // cb=60->b1=60(->2), b2=61(long, dx=61-39=22, cb stays 2)
+
+        stream.add(0xE5.toByte())
+        repeat(4) {
+            stream.add(60.toByte())
+            stream.add(2.toByte())
+        }
+
+        val design = DheParser.parse("wrapped_diff.dhe", header + filler + stream.toByteArray())
+        val jumps = design.stitches.filter { it.type == StitchType.JUMP }
+        // First 6 single jumps + 10 chain jumps = 16 jumps; the wrapped `63` step must unwrap to 7.3mm (`112 - 39`), not `68`.
+        assertEquals(16, jumps.size)
+        val wrappedStep = jumps[8]
+        val beforeWrapped = jumps[7]
+        assertEquals(7.3f, wrappedStep.x - beforeWrapped.x, 0.01f)
+    }
 }
