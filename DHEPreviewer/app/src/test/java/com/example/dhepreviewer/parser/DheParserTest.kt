@@ -2,14 +2,20 @@ package com.example.dhepreviewer.parser
 
 import androidx.compose.ui.graphics.Color
 import com.example.dhepreviewer.model.StitchType
+import java.io.File
 import kotlin.math.hypot
 import kotlin.math.max
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
 
 class DheParserTest {
+
+    private fun findSampleFile(relativePath: String): File? = listOf(
+        File("../../samples/$relativePath"),
+        File("../samples/$relativePath"),
+        File("samples/$relativePath")
+    ).firstOrNull { it.isFile }
 
     private fun createHeader(
         widthUnits: Int,
@@ -46,8 +52,7 @@ class DheParserTest {
         val white = Color(0xFF, 0xFF, 0xFF)
         val header = createHeader(widthUnits = 100, heightUnits = 200, colors = listOf(black, white))
 
-        // Smaller than 0x0568 -> falls back to stream start 0x0100.
-        // absDy = floorMod(b1 - 35, 61), absDx = floorMod(b2 - 41, 61)
+        // Smaller than 0x0538 -> falls back to stream start 0x0100 with default (35, 41) biases.
         val records = byteArrayOf(
             // 0x79 (+dx, +dy): b1=45 (absDy=10 -> y-=1.0), b2=46 (absDx=5 -> x+=0.5)
             0x79, 45, 46,
@@ -122,11 +127,9 @@ class DheParserTest {
 
     @Test
     fun `parses real sample 6-PATTA header, 20-color palette, and stitch stream when available`() {
-        val sampleFile = listOf(
-            File("../../samples/6-PATTA ++.DHE"),
-            File("../samples/6-PATTA ++.DHE"),
-            File("samples/6-PATTA ++.DHE")
-        ).firstOrNull { it.isFile } ?: return
+        val sampleFile = findSampleFile("6-PATTA ++/6-PATTA ++.DHE")
+            ?: findSampleFile("6-PATTA ++.DHE")
+            ?: return
 
         val design = DheParser.parse(sampleFile.name, sampleFile.readBytes())
 
@@ -140,21 +143,16 @@ class DheParserTest {
         assertEquals(Color(0x7E, 0x7E, 0xFF), design.palette[19])
         assertEquals(0x0568, design.streamStartOffset)
         assertTrue(design.isCoordinateDecoderReady)
-        // 228306 normal stitch-opcode records (228362 minus 56 (35,41) null records);
-        // 10992 D0/FC records are zero-movement markers.
         assertEquals(228306, design.normalStitchCount)
         assertEquals(1217, design.jumpCount)
         assertEquals(10992, design.specialCount)
-        // 15 explicit (0x84/0x82) + 32 control (0xBD/0xBB) = 47, matching reference.
         val colorChanges = design.stitches.filter { it.type == StitchType.COLOR_CHANGE }
         assertEquals(47, colorChanges.size)
         val nonSequin = design.stitches.filter { it.type != StitchType.SEQUIN }
         assertEquals(229571, nonSequin.size + 1)
-        // Bounds match reference app statistics & PDF (414.2 mm width, 1123.8 mm height).
         assertEquals(414.2f, design.bounds.widthMm, 0.2f)
         assertEquals(1123.8f, design.bounds.heightMm, 0.2f)
 
-        // Verify jump and stitch path lengths match reference statistics.
         var prevX = 0f
         var prevY = 0f
         var totalJumpMm = 0.0
@@ -177,7 +175,7 @@ class DheParserTest {
         assertEquals(7.0f, longestJumpMm, 0.1f)
         assertEquals(695.1f, (totalStitchMm / 1000.0).toFloat(), 0.1f)
 
-        // Verify fallback palette beyond 20 header colors matches PDF/CSV (Color 21..35 cycle).
+        // Fallback palette beyond 20 header colors matches PDF/CSV (Color 21..35 cycle).
         assertEquals(Color(0x00, 0xCE, 0xD1), colorChanges[19].color) // Color 21 (index 20)
         assertEquals(Color(0x00, 0x80, 0xFF), colorChanges[30].color) // Color 32 (index 31)
         assertEquals(Color(0x00, 0xCE, 0xD1), colorChanges[34].color) // Color 36 (index 35)
@@ -185,16 +183,12 @@ class DheParserTest {
 
     @Test
     fun `matches reference CSV deltas and color changes across all CSV rows when available`() {
-        val sampleFile = listOf(
-            File("../../samples/6-PATTA ++.DHE"),
-            File("../samples/6-PATTA ++.DHE"),
-            File("samples/6-PATTA ++.DHE")
-        ).firstOrNull { it.isFile } ?: return
-        val csvFile = listOf(
-            File("../../samples/DOC-20261211-WA0000.csv"),
-            File("../samples/DOC-20261211-WA0000.csv"),
-            File("samples/DOC-20261211-WA0000.csv")
-        ).firstOrNull { it.isFile } ?: return
+        val sampleFile = findSampleFile("6-PATTA ++/6-PATTA ++.DHE")
+            ?: findSampleFile("6-PATTA ++.DHE")
+            ?: return
+        val csvFile = findSampleFile("6-PATTA ++/DOC-20261211-WA0000.csv")
+            ?: findSampleFile("DOC-20261211-WA0000.csv")
+            ?: return
 
         val design = DheParser.parse(sampleFile.name, sampleFile.readBytes())
         val nonSequin = design.stitches.filter { it.type != StitchType.SEQUIN }
@@ -230,14 +224,55 @@ class DheParserTest {
     }
 
     @Test
+    fun `parses 154_TOP rotated opcodes and matches reference CSV when available`() {
+        val sampleFile = findSampleFile("154 TOP__/154_TOP++++.DHE") ?: return
+        val csvFile = findSampleFile("154 TOP__/154 TOP____.csv") ?: return
+
+        val design = DheParser.parse(sampleFile.name, sampleFile.readBytes())
+        val nonSequin = design.stitches.filter { it.type != StitchType.SEQUIN }
+
+        assertEquals(58150, design.normalStitchCount)
+        assertEquals(878, design.jumpCount)
+        assertEquals(14378, design.specialCount)
+        assertEquals(0, design.colorChangeCount)
+        assertEquals(702.2f, design.bounds.widthMm, 0.2f)
+        assertEquals(1197.4f, design.bounds.heightMm, 0.2f)
+
+        val csvLines = csvFile.readLines().drop(1)
+        assertEquals(59029, csvLines.size)
+        var startX = 0f
+        var startY = 0f
+        for (i in csvLines.indices) {
+            val cols = csvLines[i].split(',')
+            val cx = cols[1].toFloat()
+            val cy = cols[2].toFloat()
+            val cType = cols[3]
+            if (i == 0) {
+                startX = cx
+                startY = cy
+                continue
+            }
+            val pt = nonSequin[i - 1]
+            val expectedType = when (cType) {
+                "normal" -> StitchType.STITCH
+                "jump" -> StitchType.JUMP
+                else -> error("Unexpected CSV type: $cType")
+            }
+            assertEquals("Type mismatch at 154 CSV index $i", expectedType, pt.type)
+            assertEquals("X mismatch at 154 CSV index $i", cx - startX, pt.x, 0.15f)
+            assertEquals("Y mismatch at 154 CSV index $i", -(cy - startY), pt.y, 0.15f)
+        }
+    }
+
+    @Test
     fun `decodes bias lock on long jumps, zero-movement D0 FC, and 0xF1 EOF`() {
         val header = createHeader(widthUnits = 100, heightUnits = 100, colors = listOf(Color.Green))
         val records = byteArrayOf(
-            // 0x7A jump (+dx, +dy): b1=0x65 (101>=0x40, bias 35 -> dy=101-38=63, bias stays 35), b2=36 (dx=1, flips->41)
+            // 0x7A jump (+dx, +dy): b1=0x65 (101>=61, bias 35 -> dy=101-38=63, bias stays 35), b2=36 (dx=1, flips->41)
             0x7A, 0x65, 36,
             // 0x79 stitch (+dx, +dy): b1=42 (bias 41 -> dy=1, flips->35), b2=37 (bias 35 -> dx=2, flips->41)
             0x79, 42, 37,
-            // 0xC7 jump (-dx, -dy): b1=41 (bias 41 -> dy=0, flips->35), b2=0x60 (96>=0x40, bias 35 -> dx=96-37=59, stays 35)
+            // 0xC7 jump (-dx, -dy): b1=41 (bias 41 -> dy=0, flips->35), b2=0x60 (96>=61, bias 35 -> dx=96-37=59, stays 35)
             0xC7.toByte(), 41, 0x60,
             // 0xFC and 0xD0 with non-zero b1/b2 must keep (x, y) unchanged at (-5.6, -6.4)
             0xFC.toByte(), 0x2F, 0x24,
@@ -266,7 +301,6 @@ class DheParserTest {
         assertEquals(-5.6f, design.stitches[2].x, 0.001f)
         assertEquals(-6.4f, design.stitches[2].y, 0.001f)
 
-        // D0/FC stay at the current coordinate without moving the needle.
         assertEquals(StitchType.SEQUIN, design.stitches[3].type)
         assertEquals(-5.6f, design.stitches[3].x, 0.001f)
         assertEquals(-6.4f, design.stitches[3].y, 0.001f)
@@ -319,5 +353,102 @@ class DheParserTest {
         assertEquals(0.7f, design.stitches[2].x, 0.001f)
         assertEquals(-1.3f, design.stitches[2].y, 0.001f)
         assertEquals(1, design.stitches[2].colorIndex)
+    }
+
+    @Test
+    fun `auto-calibrates rotated opcodes, custom biases (48, 39), threshold 61, and +49 jump wrap`() {
+        val green = Color(0x00, 0x99, 0x00)
+        val blue = Color(0x00, 0x00, 0xFF)
+        val header = createHeader(widthUnits = 200, heightUnits = 300, colors = listOf(green, blue))
+        val filler = ByteArray(0x0538 - 0x0100) { 0x06 }
+
+        // Rotated opcode set (biases 48, 39; longSub 39, 30; EOF 0xD6):
+        // T1: 0x7E (++), 0x9E (-+), 0xBE (+-), 0xFD (--)  | jumps: 0x7F, 0x9F, 0xDE, 0xFE
+        // T2: 0x73 (-+), 0x93 (+-), 0xA6 (++), 0xD3 (--)  | jumps: 0x74, 0xF3, 0xA7, 0xD4
+        // Sequins: 0xCA, 0xF4 | Color change: 0x82
+        val stream = ArrayList<Byte>()
+        fun addRec(b0: Int, b1: Int, b2: Int) {
+            stream.add(b0.toByte())
+            stream.add(b1.toByte())
+            stream.add(b2.toByte())
+        }
+
+        // 0x0538: initial null jump with (initialBias=48, alternateBias=39)
+        addRec(0x7F, 48, 39)
+        // Leading jump before first stitch (trimmed during auto-calibration)
+        addRec(0x7F, 49, 40)
+
+        // 8x of each of the 8 stitch opcodes with (dy=1, dx=1) at curBias=48 -> (49, 40)
+        val stitchOps = listOf(0x7E, 0xA6, 0x73, 0x9E, 0x93, 0xBE, 0xD3, 0xFD)
+        repeat(8) {
+            for (op in stitchOps) addRec(op, 49, 40)
+        }
+        // 8x of each sequin opcode with zero-movement (48, 39)
+        repeat(8) {
+            addRec(0xCA, 48, 39)
+            addRec(0xF4, 48, 39)
+        }
+        // Null movement records in both bias phases (48, 39) and (39, 48) -> must be skipped
+        addRec(0x7E, 48, 39)
+        addRec(0x7E, 39, 48)
+        // Zero-delta color change with (48, 39) -> must NOT be skipped
+        addRec(0x82, 48, 39)
+
+        // 1x jump in each remaining +1 / detached quadrant so all 6 +1 pairs & j+- are visible
+        addRec(0x74, 49, 40) // j2-+
+        addRec(0x9F, 49, 40) // j1-+
+        addRec(0xD4, 49, 40) // j2--
+        addRec(0xFE, 49, 40) // j1--
+        addRec(0xDE, 49, 40) // j1+-
+        addRec(0xF3, 49, 40) // j2+-
+
+        // 3 alternating long jumps establishing diff = 9 (109 - 100) and cluster max 109 (longSubA=39, longSubB=30),
+        // followed by a +49 wrapped jump (b2=62 at bx=39 -> 62 - 39 + 49 = 72 = 7.2mm):
+        addRec(0x7F, 48, 109) // by=48->0 (39), bx=39 (roleA)->109-39=70, stays 39
+        addRec(0xA7, 39, 100) // by=39->0 (48), bx=48 (roleB)->100-30=70, stays 48
+        addRec(0x7F, 48, 109) // by=48->0 (39), bx=39 (roleA)->70, stays 39
+        addRec(0xA7, 39, 100) // by=39->0 (48), bx=48 (roleB)->70, stays 48
+        addRec(0x7F, 48, 62)  // by=48->0 (39), bx=39 (roleA)->62-39=23 + 49 = 72, stays 39
+        // Reset bias back to 48 via single short byte: b1=39 (<61->48), b2=48 (<61->39), wait: 1 short + 1 long keeps 48!
+        // Use b1=39 (dy=0, ->48), b2=61 (bx=48 roleB -> dx=61-30=31, stays 48)
+        addRec(0x7E, 39, 61)
+
+        // Stitch with b1=62 (>= 61 threshold, < 0x40!): curBias=48 -> dy=62-39=23, bias STAYS 48!
+        // b2=48 (<61) -> dx=0, bias flips 48->39!
+        addRec(0x7E, 62, 48)
+        // Next stitch at curBias=39: b1=40 (dy=1, ->48), b2=49 (dx=1, ->39)
+        addRec(0x7E, 40, 49)
+
+        // EOF 0xD6 + alternating (39, 48) tail
+        stream.add(0xD6.toByte())
+        repeat(4) {
+            stream.add(39.toByte())
+            stream.add(48.toByte())
+        }
+
+        val design = DheParser.parse("rotated_synthetic.dhe", header + filler + stream.toByteArray())
+
+        // 64 (initial 8*8 stitches) + 1 (0x7E 39,61) + 2 (62-byte + following stitch) = 67 normal stitches
+        assertEquals(67, design.normalStitchCount)
+        // 6 single jumps + 5 chain jumps (leading jump was trimmed) = 11 jumps
+        assertEquals(11, design.jumpCount)
+        assertEquals(16, design.specialCount)
+        assertEquals(1, design.colorChangeCount)
+
+        // Check color change preserved and switched color to blue
+        val cc = design.stitches.first { it.type == StitchType.COLOR_CHANGE }
+        assertEquals(1, cc.colorIndex)
+        assertEquals(blue, cc.color)
+
+        // Check wrapped jump (+7.2mm) and threshold-62 stitch (+0.1, -2.3) + following (+0.1, -0.1)
+        val jumps = design.stitches.filter { it.type == StitchType.JUMP }
+        val wrappedJump = jumps.last()
+        val prevJump = jumps[jumps.size - 2]
+        assertEquals(7.2f, wrappedJump.x - prevJump.x, 0.01f)
+
+        val lastStitch = design.stitches.last()
+        val before62 = design.stitches[design.stitches.size - 3]
+        assertEquals(0.1f, lastStitch.x - before62.x, 0.01f)
+        assertEquals(-2.4f, lastStitch.y - before62.y, 0.01f)
     }
 }
