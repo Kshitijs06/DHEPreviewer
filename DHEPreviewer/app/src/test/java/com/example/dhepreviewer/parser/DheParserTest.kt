@@ -675,4 +675,77 @@ class DheParserTest {
         assertNotNull(design.calibrationWarning)
         assertEquals(40, design.normalStitchCount)
     }
+
+    @Test
+    fun `solves non-triad opcode layout and dual full-wrap jumps via jump graph solver`() {
+        val header = createHeader(widthUnits = 200, heightUnits = 300, colors = listOf(Color.Green, Color.Blue))
+        val filler = ByteArray(0x0538 - 0x0100) { 0x06 }
+        val stream = ArrayList<Byte>()
+        fun addRec(b0: Int, b1: Int, b2: Int) {
+            stream.add(b0.toByte())
+            stream.add(b1.toByte())
+            stream.add(b2.toByte())
+        }
+
+        // Biases (59, 49), longSubA = 43, longSubB = 46 (subDiff = -3), EOF = 0xF2
+        // Arbitrary non-triad layout:
+        // (++): 0xa6, 0xb5 (jumps 0xa7, 0xb6) | (-+): 0x73, 0x82 (jumps 0x74, 0x83)
+        // (+-): 0x93, 0xa2 (jumps 0xee, 0xfa) | (--): 0xce, 0xda (jumps 0xcf, 0xdb)
+        // sequins: 0xc5, 0xd1
+        addRec(0xB6, 59, 49)
+
+        // Populate > 25 unique (dy, dx) per normal op + satin cancellations; keep sequins at 1 unique delta
+        repeat(30) { idx ->
+            val dy = 1 + (idx % 6)
+            val dx = 1 + (idx / 6)
+            val b1 = (59 + dy) % 61 // cb starts 59 -> flips to 49
+            val b2 = (49 + dx) % 61 // cb=49 -> flips back to 59
+            addRec(0x73, b1, b2)
+            addRec(0x93, b1, b2)
+            addRec(0x82, b1, b2)
+            addRec(0xA2, b1, b2)
+            addRec(0xA6, b1, b2)
+            addRec(0xCE, b1, b2)
+            addRec(0xB5, b1, b2)
+            addRec(0xDA, b1, b2)
+            addRec(0xC5, 60, 50)
+            addRec(0xD1, 60, 50)
+        }
+
+        // 4 alternating jump pairs (12 each)
+        repeat(6) { addRec(0x74, 60, 50); addRec(0x83, 60, 50) }
+        repeat(6) { addRec(0xA7, 60, 50); addRec(0xB6, 60, 50) }
+        repeat(6) { addRec(0xEE, 60, 50); addRec(0xFA, 60, 50) }
+        repeat(6) { addRec(0xCF, 60, 50); addRec(0xDB, 60, 50) }
+
+        // Establish both roles wrapping past 109 (subA=43, subB=46 -> wrapped 7.0mm = 64 & 67)
+        repeat(5) {
+            addRec(0xA7, 109, 49) // roleA[109]=66, b2=49 flips cb->49
+            addRec(0xB6, 63, 49)  // roleB[63]=66 (+49), b2=49 flips cb->59
+        }
+        repeat(5) {
+            addRec(0xA7, 49, 106) // roleA[106]=63
+            addRec(0xB6, 59, 109) // roleB[109]=63
+        }
+        repeat(12) {
+            addRec(0xA7, 49, 64)  // roleA[64] -> 64+49-43 = 70 (7.0mm)
+            addRec(0xB6, 59, 67)  // roleB[67] -> 67+49-46 = 70 (7.0mm)
+        }
+
+        stream.add(0xF2.toByte())
+        repeat(5) {
+            stream.add(49.toByte())
+            stream.add(59.toByte())
+        }
+
+        val design = DheParser.parse("non_triad_dual_wrap.dhe", header + filler + stream.toByteArray())
+        assertNull(design.calibrationWarning)
+        assertEquals(240, design.normalStitchCount)
+        assertEquals(92, design.jumpCount)
+        assertEquals(60, design.specialCount)
+        // Last two jumps (roleA=64, roleB=67) must BOTH unwrap to +7.0mm:
+        val jumps = design.stitches.filter { it.type == StitchType.JUMP }
+        assertEquals(7.0f, jumps[jumps.size - 1].x - jumps[jumps.size - 2].x, 0.01f)
+        assertEquals(7.0f, jumps[jumps.size - 2].x - jumps[jumps.size - 3].x, 0.01f)
+    }
 }

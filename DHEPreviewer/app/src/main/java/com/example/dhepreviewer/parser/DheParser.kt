@@ -30,6 +30,8 @@ object DheParser {
     private const val JUMP_CLUSTER_REF_DELTA = 70
     private const val WRAP_LO_END_BYTE = 77
     private const val WRAP_HI_START_BYTE = 107
+    private const val WRAP_FULL_JUMP_END_BYTE = 79
+    private const val WRAP_JUMP_UNWRAP_MAX_DELTA = 76
 
     private const val DEFAULT_INITIAL_BIAS = 35
     private const val DEFAULT_ALTERNATE_BIAS = 41
@@ -66,7 +68,9 @@ object DheParser {
         val isAutoCalibrated: Boolean,
         val wrapStitchRoleA: Boolean = false,
         val wrapStitchRoleB: Boolean = false,
-        val hasJumpWrap: Boolean = false
+        val hasJumpWrap: Boolean = false,
+        val wrapJumpRoleA: Boolean = false,
+        val wrapJumpRoleB: Boolean = false
     )
 
     private data class RawEntry(
@@ -287,7 +291,16 @@ object DheParser {
                         (b1 == profile.alternateBias && b2 == profile.initialBias)
                     if (isNullPayload) continue
 
-                    if (!spec.isJump) {
+                    if (spec.isJump) {
+                        val wrapJumpX = if (isRoleAX) profile.wrapJumpRoleA else profile.wrapJumpRoleB
+                        if (xIsLong && wrapJumpX && absDx < COORD_MODULUS && absDx + LONG_WRAP_MODULUS <= WRAP_JUMP_UNWRAP_MAX_DELTA) {
+                            absDx += LONG_WRAP_MODULUS
+                        }
+                        val wrapJumpY = if (isRoleAY) profile.wrapJumpRoleA else profile.wrapJumpRoleB
+                        if (yIsLong && wrapJumpY && absDy < COORD_MODULUS && absDy + LONG_WRAP_MODULUS <= WRAP_JUMP_UNWRAP_MAX_DELTA) {
+                            absDy += LONG_WRAP_MODULUS
+                        }
+                    } else {
                         val wrapX = if (isRoleAX) profile.wrapStitchRoleA else profile.wrapStitchRoleB
                         if (xIsLong && wrapX && absDx < COORD_MODULUS && absDx + LONG_WRAP_MODULUS <= WRAP_UNWRAP_MAX_DELTA) {
                             absDx += LONG_WRAP_MODULUS
@@ -477,7 +490,9 @@ object DheParser {
             isAutoCalibrated = true,
             wrapStitchRoleA = cal.wrapStitchRoleA,
             wrapStitchRoleB = cal.wrapStitchRoleB,
-            hasJumpWrap = cal.hasJumpWrap
+            hasJumpWrap = cal.hasJumpWrap,
+            wrapJumpRoleA = cal.wrapJumpRoleA,
+            wrapJumpRoleB = cal.wrapJumpRoleB
         )
     }
 
@@ -595,6 +610,45 @@ object DheParser {
         if (highOps.size < 3) return null
         val highSet = highOps.toHashSet()
 
+        // Prefer structured T1/T2 triad solver when spacing matches, otherwise solve via
+        // alternating jump pairs and satin-stitch cancellation for arbitrary opcode layouts.
+        val triadResult = solveTriadOpcodes(
+            bytes = bytes,
+            streamStart = streamStart,
+            eofOffset = eofOffset,
+            eofOpcode = eofOpcode,
+            initialBias = initialBias,
+            alternateBias = alternateBias,
+            counts = counts,
+            highOps = highOps,
+            highSet = highSet
+        )
+        if (triadResult != null) return triadResult
+
+        return solveOpcodesViaJumpGraph(
+            bytes = bytes,
+            streamStart = streamStart,
+            eofOffset = eofOffset,
+            eofOpcode = eofOpcode,
+            initialBias = initialBias,
+            alternateBias = alternateBias,
+            counts = counts,
+            highOps = highOps,
+            highSet = highSet
+        )
+    }
+
+    private fun solveTriadOpcodes(
+        bytes: ByteArray,
+        streamStart: Int,
+        eofOffset: Int,
+        eofOpcode: Int,
+        initialBias: Int,
+        alternateBias: Int,
+        counts: IntArray,
+        highOps: List<Int>,
+        highSet: HashSet<Int>
+    ): SolvedOpcodes? {
         val hasPlus1 = highOps.filter { op ->
             op + 1 <= 0xFF && op + 1 != eofOpcode && counts[op + 1] >= 1 && (op + 1) !in highSet
         }.toHashSet()
@@ -690,32 +744,16 @@ object DheParser {
             }
         }
 
-        // Track remaining opcodes for detached (+1, -1) jumps and zero-delta color changes
-        val remainingOps = (0x01..0xFF).filter { op ->
-            op != eofOpcode && counts[op] > 0 && op !in moveSpecs && op !in sequinOps
-        }.toMutableList()
-
-        val zeroHits = IntArray(256)
-        val totalHits = IntArray(256)
-        var cb = initialBias
-        i = streamStart
-        while (i + 2 < eofOffset) {
-            val b0 = bytes[i].toInt() and 0xFF
-            val b1 = bytes[i + 1].toInt() and 0xFF
-            val b2 = bytes[i + 2].toInt() and 0xFF
-            i += 3
-            val by = cb
-            if (b1 < COORD_MODULUS) cb = if (cb == initialBias) alternateBias else initialBias
-            val bx = cb
-            if (b2 < COORD_MODULUS) cb = if (cb == initialBias) alternateBias else initialBias
-
-            if (b0 !in moveSpecs && b0 !in sequinOps && b0 != eofOpcode) {
-                totalHits[b0]++
-                if (b1 == by && b2 == bx) {
-                    zeroHits[b0]++
-                }
-            }
-        }
+        val (remainingOps, zeroHits, totalHits) = scanRemainingZeroHits(
+            bytes = bytes,
+            streamStart = streamStart,
+            eofOffset = eofOffset,
+            eofOpcode = eofOpcode,
+            initialBias = initialBias,
+            alternateBias = alternateBias,
+            moveSpecs = moveSpecs,
+            sequinOps = sequinOps
+        )
 
         // Detached (+1, -1) jump opcodes: typically n-- + 0x20 or n1+- + 0x20, with non-zero movement
         val jPmOps = LinkedHashSet<Int>()
@@ -743,6 +781,241 @@ object DheParser {
         }.toSet()
 
         return SolvedOpcodes(moveSpecs, sequinOps, colorChangeOps)
+    }
+
+    /**
+     * General fallback opcode solver for files whose opcode spacing differs from fixed T1/T2 patterns.
+     * Pairs jumps by alternation, attaches normal opcodes via `+1` and satin-stitch cancellations,
+     * separates sequins by low unique `(dy, dx)` count, and resolves quadrants.
+     */
+    private fun solveOpcodesViaJumpGraph(
+        bytes: ByteArray,
+        streamStart: Int,
+        eofOffset: Int,
+        eofOpcode: Int,
+        initialBias: Int,
+        alternateBias: Int,
+        counts: IntArray,
+        highOps: List<Int>,
+        highSet: HashSet<Int>
+    ): SolvedOpcodes? {
+        if (highOps.size < 8) return null
+
+        val uniqDeltas = Array(256) { HashSet<Int>() }
+        val zeroHits = IntArray(256)
+        val totalHits = IntArray(256)
+        val satinScores = IntArray(256 * 256)
+        val adjTransitions = IntArray(256 * 256)
+
+        var cb = initialBias
+        var prevOp = -1
+        var prevDy = -1
+        var prevDx = -1
+
+        var i = streamStart
+        while (i + 2 < eofOffset) {
+            val b0 = bytes[i].toInt() and 0xFF
+            val b1 = bytes[i + 1].toInt() and 0xFF
+            val b2 = bytes[i + 2].toInt() and 0xFF
+            i += 3
+
+            val by = cb
+            val dy = if (b1 < COORD_MODULUS) Math.floorMod(b1 - cb, COORD_MODULUS) else -1
+            if (b1 < COORD_MODULUS) cb = if (cb == initialBias) alternateBias else initialBias
+            val bx = cb
+            val dx = if (b2 < COORD_MODULUS) Math.floorMod(b2 - cb, COORD_MODULUS) else -1
+            if (b2 < COORD_MODULUS) cb = if (cb == initialBias) alternateBias else initialBias
+
+            totalHits[b0]++
+            if (b1 == by && b2 == bx) zeroHits[b0]++
+            if (b0 in highSet && dy >= 0 && dx >= 0) {
+                uniqDeltas[b0].add((dy shl 6) or dx)
+            }
+            if (prevOp >= 0 && prevOp != b0) {
+                adjTransitions[prevOp * 256 + b0]++
+                if (prevOp in highSet && b0 in highSet &&
+                    dy in 0 until 25 && dx in 0 until 25 &&
+                    prevDy in 0 until 25 && prevDx in 0 until 25 &&
+                    abs(dy - prevDy) <= 2 && abs(dx - prevDx) <= 2
+                ) {
+                    satinScores[prevOp * 256 + b0]++
+                    satinScores[b0 * 256 + prevOp]++
+                }
+            }
+            prevOp = b0
+            prevDy = dy
+            prevDx = dx
+        }
+
+        val normals = highOps.filter { uniqDeltas[it].size > 25 }.let { list ->
+            if (list.size > 8) list.sortedByDescending { counts[it] }.take(8).sorted() else list
+        }
+        if (normals.size != 8) return null
+        val normalSet = normals.toHashSet()
+        val sequinOps = highOps.filter { it !in normalSet }.toSet()
+
+        val jumpCands = (0x01..0xFF).filter { op ->
+            op != eofOpcode && op !in highSet && counts[op] >= 4 && zeroHits[op] < totalHits[op]
+        }
+        val candPairs = ArrayList<Triple<Int, Int, Int>>()
+        for (aIdx in jumpCands.indices) {
+            val j1 = jumpCands[aIdx]
+            for (bIdx in aIdx + 1 until jumpCands.size) {
+                val j2 = jumpCands[bIdx]
+                val score = adjTransitions[j1 * 256 + j2] + adjTransitions[j2 * 256 + j1]
+                if (score > 0) candPairs.add(Triple(j1, j2, score))
+            }
+        }
+        candPairs.sortByDescending { it.third }
+
+        val usedJ = HashSet<Int>()
+        val jPairs = ArrayList<Pair<Int, Int>>(4)
+        for ((j1, j2, _) in candPairs) {
+            if (j1 !in usedJ && j2 !in usedJ) {
+                usedJ.add(j1)
+                usedJ.add(j2)
+                jPairs.add(j1 to j2)
+                if (jPairs.size == 4) break
+            }
+        }
+        if (jPairs.size != 4) return null
+
+        val groups = ArrayList<Pair<Pair<Int, Int>, Pair<Int, Int>>>(3)
+        val attachedNormals = HashSet<Int>()
+        val remJPairs = ArrayList<Pair<Int, Int>>(2)
+        for ((j1, j2) in jPairs) {
+            val n1 = if ((j1 - 1) in normalSet) j1 - 1 else null
+            val n2 = if ((j2 - 1) in normalSet) j2 - 1 else null
+            if (n1 != null && n2 != null) {
+                groups.add((n1 to n2) to (j1 to j2))
+                attachedNormals.add(n1)
+                attachedNormals.add(n2)
+            } else {
+                remJPairs.add(j1 to j2)
+            }
+        }
+
+        val remNormals = normals.filter { it !in attachedNormals }.toMutableList()
+        val unattachedJPairs = ArrayList<Pair<Int, Int>>(1)
+        for ((j1, j2) in remJPairs) {
+            val n1 = if ((j1 - 1) in remNormals) j1 - 1 else null
+            val n2 = if ((j2 - 1) in remNormals) j2 - 1 else null
+            val known = when {
+                n1 != null && n2 == null -> n1
+                n2 != null && n1 == null -> n2
+                else -> null
+            }
+            if (known != null) {
+                remNormals.remove(known)
+                val twin = remNormals.maxByOrNull { cand ->
+                    var shared = 0
+                    for (other in normals) {
+                        if (other != cand && other != known) {
+                            shared += min(satinScores[cand * 256 + other], satinScores[known * 256 + other])
+                        }
+                    }
+                    shared - satinScores[cand * 256 + known]
+                } ?: return null
+                remNormals.remove(twin)
+                groups.add((known to twin) to (j1 to j2))
+            } else {
+                unattachedJPairs.add(j1 to j2)
+            }
+        }
+
+        if (groups.size != 3 || unattachedJPairs.size != 1 || remNormals.size != 2) return null
+        val pmNormals = remNormals[0] to remNormals[1]
+        val pmJumps = unattachedJPairs[0]
+
+        val mpIdx = groups.indices.maxByOrNull { idx ->
+            val (na, nb) = groups[idx].first
+            satinScores[na * 256 + pmNormals.first] +
+                satinScores[na * 256 + pmNormals.second] +
+                satinScores[nb * 256 + pmNormals.first] +
+                satinScores[nb * 256 + pmNormals.second]
+        } ?: return null
+        val mpGroup = groups.removeAt(mpIdx)
+
+        val g0 = groups[0]
+        val g1 = groups[1]
+        val (ppGroup, mmGroup) = if (min(g0.first.first, g0.first.second) < min(g1.first.first, g1.first.second)) {
+            g0 to g1
+        } else {
+            g1 to g0
+        }
+
+        val moveSpecs = HashMap<Int, MoveSpec>(16)
+        fun putQuad(norms: Pair<Int, Int>, jumps: Pair<Int, Int>, dxSign: Int, dySign: Int) {
+            moveSpecs[norms.first] = MoveSpec(isJump = false, dxSign = dxSign, dySign = dySign)
+            moveSpecs[norms.second] = MoveSpec(isJump = false, dxSign = dxSign, dySign = dySign)
+            moveSpecs[jumps.first] = MoveSpec(isJump = true, dxSign = dxSign, dySign = dySign)
+            moveSpecs[jumps.second] = MoveSpec(isJump = true, dxSign = dxSign, dySign = dySign)
+        }
+        putQuad(ppGroup.first, ppGroup.second, dxSign = 1, dySign = 1)
+        putQuad(mpGroup.first, mpGroup.second, dxSign = -1, dySign = 1)
+        putQuad(pmNormals, pmJumps, dxSign = 1, dySign = -1)
+        putQuad(mmGroup.first, mmGroup.second, dxSign = -1, dySign = -1)
+
+        val (remainingOps, remZeroHits, remTotalHits) = scanRemainingZeroHits(
+            bytes = bytes,
+            streamStart = streamStart,
+            eofOffset = eofOffset,
+            eofOpcode = eofOpcode,
+            initialBias = initialBias,
+            alternateBias = alternateBias,
+            moveSpecs = moveSpecs,
+            sequinOps = sequinOps
+        )
+        val colorChangeOps = remainingOps.filter { op ->
+            remTotalHits[op] > 0 && remZeroHits[op] == remTotalHits[op]
+        }.toSet()
+        return SolvedOpcodes(moveSpecs, sequinOps, colorChangeOps)
+    }
+
+    private data class RemainingHits(
+        val remainingOps: MutableList<Int>,
+        val zeroHits: IntArray,
+        val totalHits: IntArray
+    )
+
+    private fun scanRemainingZeroHits(
+        bytes: ByteArray,
+        streamStart: Int,
+        eofOffset: Int,
+        eofOpcode: Int,
+        initialBias: Int,
+        alternateBias: Int,
+        moveSpecs: Map<Int, MoveSpec>,
+        sequinOps: Set<Int>
+    ): RemainingHits {
+        val remainingOps = ArrayList<Int>()
+        val zeroHits = IntArray(256)
+        val totalHits = IntArray(256)
+        var cb = initialBias
+        var i = streamStart
+        while (i + 2 < eofOffset) {
+            val b0 = bytes[i].toInt() and 0xFF
+            val b1 = bytes[i + 1].toInt() and 0xFF
+            val b2 = bytes[i + 2].toInt() and 0xFF
+            i += 3
+            val by = cb
+            if (b1 < COORD_MODULUS) cb = if (cb == initialBias) alternateBias else initialBias
+            val bx = cb
+            if (b2 < COORD_MODULUS) cb = if (cb == initialBias) alternateBias else initialBias
+
+            if (b0 !in moveSpecs && b0 !in sequinOps && b0 != eofOpcode) {
+                totalHits[b0]++
+                if (b1 == by && b2 == bx) {
+                    zeroHits[b0]++
+                }
+            }
+        }
+        for (op in 0x01..0xFF) {
+            if (op != eofOpcode && totalHits[op] > 0 && op !in moveSpecs && op !in sequinOps) {
+                remainingOps.add(op)
+            }
+        }
+        return RemainingHits(remainingOps, zeroHits, totalHits)
     }
 
     /**
@@ -842,7 +1115,9 @@ object DheParser {
         val longSubB: Int,
         val wrapStitchRoleA: Boolean,
         val wrapStitchRoleB: Boolean,
-        val hasJumpWrap: Boolean
+        val hasJumpWrap: Boolean,
+        val wrapJumpRoleA: Boolean = false,
+        val wrapJumpRoleB: Boolean = false
     )
 
     private fun calibrateLongOffsets(
@@ -879,7 +1154,9 @@ object DheParser {
             if (b2 < COORD_MODULUS) cb = if (cb == initialBias) alternateBias else initialBias
 
             val spec = moveSpecs[b0]
-            if (spec == null) {
+            val isNullPayload = (b1 == initialBias && b2 == alternateBias) ||
+                (b1 == alternateBias && b2 == initialBias)
+            if (spec == null || isNullPayload) {
                 prevJump = false
                 continue
             }
@@ -921,10 +1198,23 @@ object DheParser {
         val subDiff = diffVotes.maxByOrNull { it.value }?.key ?: 0
         val maxDenseA = findMaxDenseClusterByte(roleAJumps)
         val maxDenseB = findMaxDenseClusterByte(roleBJumps)
+        val fullWrapJumpA = hasFullWrapJumpCeiling(roleAJumps)
+        val fullWrapJumpB = hasFullWrapJumpCeiling(roleBJumps)
 
         val subA: Int
         val subB: Int
         when {
+            fullWrapJumpA && fullWrapJumpB -> {
+                if (subDiff < 0) {
+                    val wrappedB = findMaxDenseClusterByte(roleBJumps, COORD_MODULUS, WRAP_FULL_JUMP_END_BYTE)
+                    subB = (wrappedB ?: LONG_WRAP_MAX_BYTE) + LONG_WRAP_MODULUS - JUMP_CLUSTER_REF_DELTA
+                    subA = subB + subDiff
+                } else {
+                    val wrappedA = findMaxDenseClusterByte(roleAJumps, COORD_MODULUS, WRAP_FULL_JUMP_END_BYTE)
+                    subA = (wrappedA ?: LONG_WRAP_MAX_BYTE) + LONG_WRAP_MODULUS - JUMP_CLUSTER_REF_DELTA
+                    subB = subA - subDiff
+                }
+            }
             subDiff >= 0 && hasCeilingStitchWrap(roleAJumps, roleAStitches) && maxDenseB != null -> {
                 subB = maxDenseB - JUMP_CLUSTER_REF_DELTA
                 subA = subB + subDiff
@@ -960,7 +1250,9 @@ object DheParser {
             longSubB = subB,
             wrapStitchRoleA = hasWrappedStitchBand(roleAStitches),
             wrapStitchRoleB = hasWrappedStitchBand(roleBStitches),
-            hasJumpWrap = hasJumpCeilingWrap(roleAJumps) || hasJumpCeilingWrap(roleBJumps)
+            hasJumpWrap = hasJumpCeilingWrap(roleAJumps) || hasJumpCeilingWrap(roleBJumps),
+            wrapJumpRoleA = fullWrapJumpA,
+            wrapJumpRoleB = fullWrapJumpB
         )
     }
 
@@ -993,6 +1285,14 @@ object DheParser {
         return hiCount >= 5 && loCount >= 5
     }
 
+    private fun hasFullWrapJumpCeiling(jumpHist: IntArray): Boolean {
+        val loCount = sumHistogram(jumpHist, COORD_MODULUS, WRAP_FULL_JUMP_END_BYTE)
+        val hiCount = sumHistogram(jumpHist, JUMP_CLUSTER_MIN_BYTE, LONG_WRAP_MAX_BYTE)
+        return loCount > hiCount &&
+            sumHistogram(jumpHist, LONG_WRAP_MAX_BYTE - 1, LONG_WRAP_MAX_BYTE) >= 5 &&
+            findMaxDenseClusterByte(jumpHist, COORD_MODULUS, WRAP_FULL_JUMP_END_BYTE) != null
+    }
+
     private fun sumHistogram(hist: IntArray, from: Int, toInclusive: Int): Int {
         var total = 0
         for (b in from..toInclusive) {
@@ -1010,9 +1310,13 @@ object DheParser {
         return Math.floorMod(rawDiff + half, LONG_WRAP_MODULUS) - half
     }
 
-    private fun findMaxDenseClusterByte(histogram: IntArray): Int? {
+    private fun findMaxDenseClusterByte(
+        histogram: IntArray,
+        minByte: Int = JUMP_CLUSTER_MIN_BYTE,
+        maxByte: Int = LONG_WRAP_MAX_BYTE
+    ): Int? {
         for (minCount in intArrayOf(5, 2, 1)) {
-            for (b in LONG_WRAP_MAX_BYTE downTo JUMP_CLUSTER_MIN_BYTE) {
+            for (b in maxByte downTo minByte) {
                 if (histogram[b] >= minCount) return b
             }
         }

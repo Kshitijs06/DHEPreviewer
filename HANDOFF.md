@@ -4,7 +4,7 @@
 **Gradle / Android Studio Project Root:** `DHEPreviewer/`  
 **App Package / ID:** `com.example.dhepreviewer`  
 **Build Stack:** AGP `8.3.0`, Kotlin `1.9.22`, Gradle `8.6`, Compose BOM `2024.02.00`, Material 3, `minSdk 24`, `targetSdk 34`, `compileSdk 34`, JVM target `17` (requires JDK 17–21)  
-**Verified Designs:** `samples/6-PATTA ++/6-PATTA ++.DHE` (723,264 bytes), `154_TOP++++.DHE`, `130_TOP+HALKI.DHE`
+**Verified Designs:** `samples/6-PATTA ++/6-PATTA ++.DHE` (723,264 bytes), `154_TOP++++.DHE`, `130_TOP+HALKI.DHE`, `8-CENTER.DHE`, `9.DHE`, `12.DHE`, `16.DHE`, `17.DHE`
 
 ---
 
@@ -102,25 +102,24 @@ DHEPreviewer/
 
 ### Header & Palette Extraction
 - Requires at least `256` bytes (`0x0100`).
-- Reads little-endian `uint16` header fields:
-  - `0x00`: `headerWidthUnits` (`2562` on the three verified designs)
-  - `0x02`: `headerHeightUnits` (`7070` on the three verified designs)
-  - `0x10`: `colorCount`, clamped to `1..256` (`20` on the three verified designs)
+- Reads and validates little-endian `uint16` header fields:
+  - `0x00`: `headerWidthUnits > 0` (`2562` on the verified dress/border files)
+  - `0x02`: `headerHeightUnits > 0` (`7070` on the verified dress/border files)
+  - `0x10`: `rawColorCount in 1..256` with `0x1C + rawColorCount * 3 <= bytes.size` (`20` on the verified files); invalid metadata throws `"Unrecognized DHE variant: invalid header metadata."`
 - Extracts `colorCount` 3-byte `[R, G, B]` entries starting at `0x1C` (`28`), preserving all colors verbatim (including `#000000` and `#FFFFFF`).
 - **Color stops beyond `headerPalette.size`:** `resolveColor(headerPalette, colorIndex)` resolves indices `0 until headerPalette.size` from the header palette, and indices `>= headerPalette.size` by cycling through `FALLBACK_COLORS` (15 colors verified against `samples/6-PATTA ++/6-PATTA ++_DHE_1796953136497.pdf` Colors 21–35 and `samples/6-PATTA ++/DOC-20261211-WA0000.csv` `color_index` 20–28):
   `#00CED1, #FF1493, #FFD700, #8B4513, #4682B4, #DCDCDC, #228B22, #FF6347, #8A2BE2, #00BFFF, #DC143C, #0080FF, #32CD32, #FF8C00, #9400D3`.
 
 ### Dynamic Stream Profiling (`detectStreamProfile`)
-Because `.dhe` files rotate opcodes and vary biases/EOF/long-offsets per file (`dhepreviewer-v4` moved away from `v3`'s single-file hardcoded tables), `DheParser` solves each file's parameters dynamically:
+Because `.dhe` files rotate opcodes, change spacing layouts, and vary biases/EOF/long-offsets per file (`dhepreviewer-v4` moved away from `v3`'s single-file hardcoded tables), `DheParser` solves each file's parameters dynamically:
 1. **`detectTailEofAndBiases(bytes)`:** Scans the last `96` bytes for the longest alternating 2-byte run (`runLen >= 6`, `x != y`, both `< COORD_MODULUS = 61`) to extract `biasX`, `biasY`, `eofOffset`, and `eofOpcode` (`>= 61`).
-2. **`resolveStreamStart(bytes, eofOffset, biasX, biasY, colorCount)`:** Checks `CALIBRATED_STREAM_START` (`0x0538`) first when `(eofOffset - 0x0538) % 3 == 0` and `[b1, b2]` matches `{biasX, biasY}`; otherwise scans from `max(0x0100, 0x1C + colorCount * 3)` up to `+0x0600` for a 3-byte aligned record starting with `b0 >= 0x70` and `{b1, b2} == {biasX, biasY}`.
-3. **`solveOpcodes(...)`:** Solves opcode roles from stream statistics:
-   - Takes top `<= 10` high-frequency opcodes in `0x70..0xFF` (`!= eofOpcode`, count `>= max(5, totalRecords / 55)`), requiring `>= 8` candidates.
-   - Splits into `hasPlus1` (has a low-frequency `op + 1` neighbor in the stream) vs `noPlus1`.
-   - Matches normal-stitch triads `T1: (n1++, n1-+, n1+-)` spaced by `(+0x20, +0x40)` (`n1+-` in `noPlus1`) and `T2: (n2-+, n2+-, n2++)` spaced by `(+0x20, +0x33)` (`n2+-` in `noPlus1`).
-   - Assigns remaining `hasPlus1` opcodes (`remMM`, 1..2 opcodes) as `(-, -)` stitches, `base + 1` on `++, -+, --` as `JUMP` opcodes, leftover `noPlus1` as `SEQUIN` opcodes, `(+1, -1)` detached jumps via `base + 0x20` (`remMM + n1PM`, non-zero movement), and zero-delta opcodes (`b1 == by && b2 == bx` for all hits) as `COLOR_CHANGE`.
-4. **`calibrateLongOffsets(...)`:** Computes per-file `longSubA` (Y at `initialBias`, X at `alternateBias`) and `longSubB` (Y at `alternateBias`, X at `initialBias`) from jump-chain `diffVotes` across alternating-bias consecutive long jumps and dense histogram peaks in `90..109` (`LONG_WRAP_MAX_BYTE` down to `JUMP_CLUSTER_MIN_BYTE`, minus `JUMP_CLUSTER_REF_DELTA = 70`).
-5. **Fallback (`fallbackProfile`):** Small synthetic inputs lacking tail padding (or where `solveOpcodes` has `< 12` records / `< 8` high-frequency opcodes) fall back to the calibrated default `6-PATTA` profile (`LEGACY_STREAM_SEARCH_OFFSET = 0x0568`, `DEFAULT_INITIAL_BIAS = 35`, `DEFAULT_ALTERNATE_BIAS = 41`, `DEFAULT_LONG_SUB_A = 38`, `DEFAULT_LONG_SUB_B = 37`, `DEFAULT_EOF_OPCODE = 0xF1`).
+2. **`resolveStreamStart(bytes, eofOffset, biasX, biasY, colorCount)`:** Checks `CALIBRATED_STREAM_START` (`0x0538`) first when `(eofOffset - 0x0538) % 3 == 0` and `[b1, b2]` matches `{biasX, biasY}`; otherwise scans from `max(0x0100, 0x1C + colorCount * 3)` up to `+0x0600` for a 3-byte aligned record starting with `b0 >= 0x60` (`MIN_VALID_OPCODE`) and `{b1, b2} == {biasX, biasY}`.
+3. **`solveOpcodes(...)`:** Scans `0x01..0xFF` (`>= 4` records, adaptive high-frequency threshold, `>= 3` highOps) using two stages:
+   - **`solveTriadOpcodes(...)`:** Matches standard `T1: (+0x20, +0x40)` with either standard `T2: (+0x20, +0x33)` or alternate `T2: (+0x13, +0x33)` (`resolveAltT2Directions` satin-stitch cancellation), plus `T1`-only small motifs (`<= 6` highOps) and `findAlternatingJump` for below-`0x70` alternating jumps.
+   - **`solveOpcodesViaJumpGraph(...)`:** General fallback for non-triad opcode spacings (such as `17.DHE`): separates the 8 normal opcodes from sequins by unique short `(dy, dx)` delta count (`> 25`), finds the 4 alternating jump pairs, attaches `(n, n + 1)` and 1-sided twins, pins `(-1, +1)` via satin cancellation against `(+1, -1)`, and orders `(+1, +1)` vs `(-1, -1)`.
+4. **`calibrateLongOffsets(...)`:** Computes per-file `longSubA` / `longSubB` using `canonicalSubDiff` (mod-`49` jump diff votes) paired with dense histogram clusters in `90..109` (minus `70`), proportional ceiling-wrap detection (`hasCeilingStitchWrap`, `hasWrappedStitchBand`, `hasJumpCeilingWrap`), and `hasFullWrapJumpCeiling` (`61..79` wrapped `7.0 mm` ceiling + `+49` when both roles wrap past `109`, setting `wrapJumpRoleA` / `wrapJumpRoleB`).
+5. **Two-Tier Fallback & Validation (`parseInternal` / `parseWithLegacyFallback`):**
+   - If a header-valid file fails `detectStreamProfile`, `parse()` attempts `fallbackProfile(bytes)`; if at least `35%` of records (`MIN_FALLBACK_RECOGNIZED_PERCENT`) match known opcodes and `> 0` normal stitches decode, it opens best-effort and displays a canvas warning banner (`DheDesign.calibrationWarning`). Otherwise it rejects (`IllegalArgumentException`). Small legacy unit tests use `internal fun parseWithLegacyFallback(...)`.
 
 ### 3-Byte Record, Coordinate State Machine & Jump Unwrapping
 Each record is `[b0, b1, b2]`:
@@ -169,13 +168,20 @@ Each record is `[b0, b1, b2]`:
    - **Decoded on AVD:** bounds `702.2 × 1197.4 mm`, `58,150` normal stitches, `878` jumps, `14,378` sequins, `0` color changes (exact match to reference bounds `702.2 × 1197.4 mm` and `878` jumps; clean motif/border render).
 3. **`130_TOP+HALKI.DHE`** (verified live on `Small_Phone` AVD against `samples/130 TOP_HALKI/` reference):
    - **Decoded on AVD:** bounds `818.3 × 1078.7 mm`, `41,187` normal stitches, `1,061` jumps, `16,822` sequins, `0` color changes (clean paisley/border render; reference screenshots show `818.3 × 1079.9 mm`, `1,063` jumps, and `1` color change — a ~`1.2 mm` Y / `2` jump / `1` color-change delta).
+4. **`8-CENTER.DHE`** (verified live on `Small_Phone` AVD):
+   - **Decoded on AVD:** clean 3-panel suit render — bounds `774.3 × 793.3 mm`, `82,326` stitches, `869` jumps, `11,877` sequins, `15` color changes.
+5. **`9.DHE` & `16.DHE`** (verified live on `Small_Phone` AVD):
+   - **Decoded on AVD:** clean 3-panel dress render — bounds `767.7 × 811.3 mm`, `95,145` stitches, `869` jumps, `8,937` sequins, `15` color changes.
+6. **`12.DHE`** (verified live on `Small_Phone` AVD):
+   - **Decoded on AVD:** clean 3-panel dress render — bounds `725.8 × 733.9 mm`, `99,148` stitches, `768` jumps, `8,304` sequins, `15` color changes (solved via alternate `(+0x13, +0x33)` `T2` layout, `0x6E`/`0x92` jump alternation, and wrapped `(46, 27)` stitches).
+7. **`17.DHE`** (verified live on `Small_Phone` AVD):
+   - **Decoded on AVD:** clean 3-panel dress render — bounds `750.6 × 739.2 mm`, `101,493` stitches, `1,252` jumps, `11,597` sequins, `15` color changes (solved via `solveOpcodesViaJumpGraph` and dual `hasFullWrapJumpCeiling` with `subA = 43, subB = 46`).
 
 ### Known Limits
-- **Three-sample empirical calibration:** Auto-calibration heuristics (`T1`/`T2` triad spacing, `COORD_MODULUS = 61`, `LONG_WRAP_MODULUS = 49`) were derived from `6-PATTA ++.DHE`, `154_TOP++++.DHE`, and `130_TOP+HALKI.DHE`.
-- **Auto-calibration thresholds:** `solveOpcodes` requires `totalRecords >= 12` and at least `8` opcodes reaching `max(5, totalRecords / 55)` hits; `detectTailEofAndBiases` requires a tail alternating run of `>= 6` bytes `< 61` in the last `96` bytes. Sparse/atypical files below those thresholds fall back to `fallbackProfile()`.
+- **Eight-sample empirical calibration:** Auto-calibration heuristics (`solveTriadOpcodes`, `solveOpcodesViaJumpGraph`, `COORD_MODULUS = 61`, `LONG_WRAP_MODULUS = 49`) are derived from `6-PATTA ++`, `154_TOP`, `130_TOP`, `8-CENTER`, `9`, `12`, `16`, and `17`. Unseen variants with completely novel header formats or `< 6`-byte EOF bias padding fall back to `fallbackProfile()` (`calibrationWarning` shown if `>= 35%` of records match default opcodes) or throw `"Unrecognized DHE variant"`.
 - **`130_TOP+HALKI.DHE` minor delta:** Remains at ~`1.2 mm` Y height (`1078.7` vs `1079.9 mm`), `1061` vs `1063` jumps, and `0` vs `1` color change vs reference.
 - **Third-party reference:** Reference screenshots/CSVs come from a third-party viewer, not emCAD itself.
-- **Optional `154_TOP` real-file unit test:** `154_TOP++++.DHE` is not checked into `samples/154 TOP__/`, so `parses 154_TOP rotated opcodes and matches reference CSV when available` returns early in `0.0s` during unit runs unless the binary is placed there.
+- **Optional `154_TOP` real-file unit test:** `154_TOP++++.DHE` is not checked into `samples/154 TOP__/`, so `parses 154_TOP rotated opcodes and matches reference CSV when available` returns early in `0.001s` during unit runs unless the binary is placed there.
 - **Partial row-level coverage on `6-PATTA ++`:** Rows `131,449` onward remain validated by aggregate statistics.
 
 ---
@@ -191,4 +197,4 @@ From `DHEPreviewer/`:
    ./gradlew testDebugUnitTest assembleDebug
    ./gradlew installDebug
    ```
-4. Unit test suite (`app/src/test/java/com/example/dhepreviewer/parser/DheParserTest.kt`): `9` tests run (`0` failures, `0` skipped in XML report), covering `6-PATTA ++.DHE` header/CSV/aggregate checks and synthetic auto-calibration tests (including rotated opcodes, custom `(48, 39)` biases, `61` threshold, and `+49` jump unwrapping); the optional real-file `154_TOP` test skips early when `154_TOP++++.DHE` is absent from `samples/154 TOP__/`.
+4. Unit test suite (`app/src/test/java/com/example/dhepreviewer/parser/DheParserTest.kt`): `16` tests run (`0` failures, `0` skipped in XML report), covering `6-PATTA ++.DHE` header/CSV/aggregate checks, invalid-header rejection, fallback-warning vs stream rejection, `T1`-only calibration, rotated/alternate `(+0x13, +0x33)` `T2` layouts, jump-graph non-triad opcode solving, custom biases, mod-`49` `canonicalSubDiff`, and dual full-wrap `+49` jump unwrapping; the optional real-file `154_TOP` test returns early when `154_TOP++++.DHE` is absent from `samples/154 TOP__/`.
