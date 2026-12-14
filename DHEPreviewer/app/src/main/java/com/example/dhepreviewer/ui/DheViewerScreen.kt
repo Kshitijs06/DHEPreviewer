@@ -20,17 +20,22 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.dhepreviewer.data.RecentDesignEntry
 import com.example.dhepreviewer.data.StudioPreferences
+import com.example.dhepreviewer.model.DecodeConfidence
+import com.example.dhepreviewer.model.DecodeReport
 import com.example.dhepreviewer.model.DheDesign
+import com.example.dhepreviewer.model.UnrecognizedDheException
 import com.example.dhepreviewer.parser.DheParser
 import com.example.dhepreviewer.ui.theme.AppThemeMode
 import com.example.dhepreviewer.ui.theme.CanvasBgMode
 import com.example.dhepreviewer.ui.theme.DheTheme
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -54,6 +59,7 @@ fun DheViewerScreen(
 
     var design by remember { mutableStateOf<DheDesign?>(null) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var diagnosticReportText by remember { mutableStateOf<String?>(null) }
     var recents by remember { mutableStateOf(store.loadRecents()) }
     var canvasBgMode by remember { mutableStateOf(store.loadCanvasBgMode()) }
 
@@ -64,6 +70,7 @@ fun DheViewerScreen(
     var showSequins by remember { mutableStateOf(false) }
     var progress by remember { mutableFloatStateOf(1f) }
     var showInsightsSheet by remember { mutableStateOf(false) }
+    var showDecodeDetailsSheet by remember { mutableStateOf(false) }
 
     val canvasDark = when (canvasBgMode) {
         CanvasBgMode.AUTO -> themeColors.isDark
@@ -72,21 +79,40 @@ fun DheViewerScreen(
     }
 
     suspend fun loadUri(uri: Uri, fallbackName: String? = null) {
+        var loadedName = fallbackName ?: "design.dhe"
+        var loadedSize = 0
+        var headHex = ""
         try {
             val parsed = withContext(Dispatchers.IO) {
                 val fileName = resolveFileName(context, uri, fallbackName)
+                loadedName = fileName
                 val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                     ?: throw IllegalStateException("Unable to read file stream.")
-                DheParser.parse(fileName, bytes)
+                loadedSize = bytes.size
+                headHex = DheParser.formatDiagnosticHeadHex(bytes)
+                DheParser.parseWithReport(fileName, bytes)
             }
             design = parsed
             errorMsg = null
+            diagnosticReportText = null
             progress = 1f
             scale = 4f
             panOffset = Offset.Zero
             showInsightsSheet = false
+            showDecodeDetailsSheet = false
             recents = store.recordOpened(uri.toString(), parsed)
+        } catch (e: UnrecognizedDheException) {
+            diagnosticReportText = buildDiagnosticReportText(
+                fileName = loadedName,
+                fileSize = loadedSize,
+                headHex = headHex,
+                stage = e.stage,
+                reason = e.reason,
+                report = e.report
+            )
+            errorMsg = "Could not recognize '$loadedName' (${e.stage}): ${e.reason}"
         } catch (e: Exception) {
+            diagnosticReportText = null
             errorMsg = if (fallbackName != null) {
                 "Unable to re-open $fallbackName. Open it again using 'Open .dhe file'."
             } else {
@@ -117,8 +143,10 @@ fun DheViewerScreen(
 
     fun navigateHome() {
         showInsightsSheet = false
+        showDecodeDetailsSheet = false
         design = null
         errorMsg = null
+        diagnosticReportText = null
     }
 
     fun openRecentEntry(entry: RecentDesignEntry) {
@@ -244,6 +272,17 @@ fun DheViewerScreen(
                 HomeScreen(
                     recents = recents,
                     errorMsg = errorMsg,
+                    diagnosticReportText = diagnosticReportText,
+                    onShareDiagnostic = {
+                        diagnosticReportText?.let { reportText ->
+                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, "DHE Studio diagnostic report")
+                                putExtra(Intent.EXTRA_TEXT, reportText)
+                            }
+                            context.startActivity(Intent.createChooser(shareIntent, "Share diagnostic report"))
+                        }
+                    },
                     onOpenFile = { filePicker.launch(arrayOf("*/*")) },
                     onOpenRecent = ::openRecentEntry,
                     onRemoveRecent = { entry -> recents = store.removeRecent(entry.uri) },
@@ -280,13 +319,25 @@ fun DheViewerScreen(
                                 .align(Alignment.TopCenter)
                                 .padding(horizontal = 16.dp, vertical = 12.dp)
                         ) {
-                            Text(
-                                text = warning,
-                                color = themeColors.sequinGold,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "Low confidence: $warning",
+                                    color = themeColors.sequinGold,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(
+                                    onClick = { showDecodeDetailsSheet = true },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                ) {
+                                    Text("Decode details", fontSize = 11.sp)
+                                }
+                            }
                         }
                     }
 
@@ -324,9 +375,23 @@ fun DheViewerScreen(
                                     panOffset = Offset.Zero
                                     showInsightsSheet = false
                                 },
-                                onProgressChange = { progress = it }
+                                onProgressChange = { progress = it },
+                                onShowDecodeDetails = {
+                                    showInsightsSheet = false
+                                    showDecodeDetailsSheet = true
+                                }
                             )
                         }
+                    }
+                }
+
+                if (showDecodeDetailsSheet) {
+                    ModalBottomSheet(
+                        onDismissRequest = { showDecodeDetailsSheet = false },
+                        sheetState = sheetState,
+                        containerColor = themeColors.panelSurface
+                    ) {
+                        DecodeDetailsSheetContent(report = activeDesign.report)
                     }
                 }
             }
@@ -486,4 +551,98 @@ private fun resolveFileName(
         ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
         ?: fallbackName
         ?: "design.dhe"
+}
+
+@Composable
+private fun DecodeDetailsSheetContent(report: DecodeReport) {
+    val colors = DheTheme.colors
+    val confidenceLabel = when (val conf = report.confidence) {
+        DecodeConfidence.Verified -> "Verified"
+        is DecodeConfidence.LowConfidence -> "LowConfidence (${conf.reasons.size} warning${if (conf.reasons.size == 1) "" else "s"})"
+        is DecodeConfidence.Unrecognized -> "Unrecognized (${conf.stage})"
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = "Decode details",
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Bold,
+            color = colors.primaryText
+        )
+        Text(
+            text = "Confidence: $confidenceLabel",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = if (report.confidence == DecodeConfidence.Verified) colors.primaryText else colors.sequinGold
+        )
+        when (val conf = report.confidence) {
+            is DecodeConfidence.LowConfidence -> conf.reasons.forEach { reason ->
+                Text("• $reason", fontSize = 12.sp, color = colors.subtitleText)
+            }
+            is DecodeConfidence.Unrecognized -> Text(
+                text = "• ${conf.reason}",
+                fontSize = 12.sp,
+                color = colors.errorText
+            )
+            DecodeConfidence.Verified -> Unit
+        }
+        HorizontalDivider(color = colors.borderSubtle)
+        DetailRow("Stream start", "0x${report.streamStartOffset.toString(16).uppercase()}")
+        DetailRow("Records decoded", "${report.recordsDecoded} / ${report.totalRecords}")
+        DetailRow("End run detected", "${report.hasEndRun}")
+        DetailRow("Phase checksum", report.biasPhaseChecksumPassed?.toString() ?: "N/A (no end run)")
+        DetailRow("Alternation rate", String.format(Locale.US, "%.4f", report.alternationRate))
+        DetailRow("Outside 0..109", String.format(Locale.US, "%.4f%%", report.coordsOutsideAlphabetShare * 100f))
+        DetailRow("Stitches > 12.1 mm", String.format(Locale.US, "%.4f%%", report.longStitchesOver12_1MmShare * 100f))
+        DetailRow("Direction margin", String.format(Locale.US, "%.2fx", report.directionMargin))
+        DetailRow(
+            "Long offsets calibrated",
+            if (report.longOffsetsCalibrated) "true (A=${report.longSubA}, B=${report.longSubB})" else "false"
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun DetailRow(label: String, value: String) {
+    val colors = DheTheme.colors
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(label, fontSize = 12.sp, color = colors.mutedText)
+        Text(value, fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = colors.primaryText)
+    }
+}
+
+private fun buildDiagnosticReportText(
+    fileName: String,
+    fileSize: Int,
+    headHex: String,
+    stage: String,
+    reason: String,
+    report: DecodeReport?
+): String = buildString {
+    appendLine("DHE Studio Diagnostic Report")
+    appendLine("File: $fileName")
+    appendLine("File size: $fileSize bytes")
+    appendLine("Failed stage: $stage")
+    appendLine("Reason: $reason")
+    appendLine("Head bytes @ 0x538 (max 96B): $headHex")
+    if (report != null) {
+        appendLine("DecodeReport:")
+        appendLine("  streamStartOffset=0x${report.streamStartOffset.toString(16)}")
+        appendLine("  hasEndRun=${report.hasEndRun}, checksum=${report.biasPhaseChecksumPassed}")
+        appendLine("  alternationRate=${report.alternationRate}, directionMargin=${report.directionMargin}")
+        appendLine("  coordsOutsideAlphabetShare=${report.coordsOutsideAlphabetShare}")
+        appendLine("  longStitchesOver12_1MmShare=${report.longStitchesOver12_1MmShare}")
+        appendLine("  longOffsetsCalibrated=${report.longOffsetsCalibrated} (subA=${report.longSubA}, subB=${report.longSubB})")
+        appendLine("  recordsDecoded=${report.recordsDecoded}/${report.totalRecords}")
+    }
 }

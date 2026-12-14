@@ -25,6 +25,8 @@ import java.util.Locale
 internal fun HomeScreen(
     recents: List<RecentDesignEntry>,
     errorMsg: String?,
+    diagnosticReportText: String? = null,
+    onShareDiagnostic: () -> Unit = {},
     onOpenFile: () -> Unit,
     onOpenRecent: (RecentDesignEntry) -> Unit,
     onRemoveRecent: (RecentDesignEntry) -> Unit,
@@ -47,12 +49,24 @@ internal fun HomeScreen(
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = errorMsg,
-                        color = colors.errorText,
-                        fontSize = 13.sp,
-                        modifier = Modifier.padding(12.dp)
-                    )
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = errorMsg,
+                            color = colors.errorText,
+                            fontSize = 13.sp
+                        )
+                        if (diagnosticReportText != null) {
+                            OutlinedButton(
+                                onClick = onShareDiagnostic,
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text("Share diagnostic report")
+                            }
+                        }
+                    }
                 }
             }
         }

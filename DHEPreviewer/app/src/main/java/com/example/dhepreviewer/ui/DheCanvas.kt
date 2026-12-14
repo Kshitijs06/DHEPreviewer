@@ -38,6 +38,7 @@ import androidx.compose.runtime.setValue
 import com.example.dhepreviewer.model.DheDesign
 import com.example.dhepreviewer.model.StitchType
 import com.example.dhepreviewer.ui.theme.DheTheme
+import java.util.Locale
 
 internal data class ColorPathBatch(
     val color: Color,
@@ -106,14 +107,21 @@ internal fun DheStitchCanvas(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "Header & Palette Verified (${design.colorCount} colors) — Coordinate decoder awaiting 10×10mm calibration sample",
+                        text = "Design loaded (${design.colorCount} colors) — no stitch coordinates decoded",
                         color = themeColors.primaryText,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
                         textAlign = TextAlign.Center
                     )
                     Text(
-                        text = "Header extents: ${design.headerWidthUnits} × ${design.headerHeightUnits} units  •  Payload: ${design.streamByteLength} bytes @ 0x${design.streamStartOffset.toString(16).uppercase()}",
+                        text = String.format(
+                            Locale.US,
+                            "Size: %.1f × %.1f mm  •  Payload: %d bytes @ 0x%s",
+                            design.bounds.widthMm,
+                            design.bounds.heightMm,
+                            design.streamByteLength,
+                            design.streamStartOffset.toString(16).uppercase()
+                        ),
                         color = themeColors.subtitleText,
                         fontSize = 12.sp,
                         textAlign = TextAlign.Center

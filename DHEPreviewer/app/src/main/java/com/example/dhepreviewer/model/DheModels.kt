@@ -29,6 +29,38 @@ data class DesignBounds(
     val centerY: Float get() = (minY + maxY) / 2f
 }
 
+/** Verification outcome reported after decoding a `.dhe` file. */
+sealed interface DecodeConfidence {
+    data object Verified : DecodeConfidence
+    data class LowConfidence(val reasons: List<String>) : DecodeConfidence
+    data class Unrecognized(val stage: String, val reason: String) : DecodeConfidence
+}
+
+/** Diagnostic metrics produced by the `.dhe` decoder stages A–F. */
+data class DecodeReport(
+    val streamStartOffset: Int,
+    val hasEndRun: Boolean,
+    val biasPhaseChecksumPassed: Boolean?,
+    val alternationRate: Float,
+    val coordsOutsideAlphabetShare: Float,
+    val longStitchesOver12_1MmShare: Float,
+    val directionMargin: Float,
+    val longOffsetsCalibrated: Boolean,
+    val longSubA: Int?,
+    val longSubB: Int?,
+    val recordsDecoded: Int,
+    val totalRecords: Int,
+    val confidence: DecodeConfidence
+)
+
+/** Thrown when a file fails structural or statistical validation at a pipeline stage. */
+class UnrecognizedDheException(
+    val stage: String,
+    val reason: String,
+    val report: DecodeReport? = null,
+    cause: Throwable? = null
+) : IllegalArgumentException(reason, cause)
+
 data class DheDesign(
     val fileName: String,
     val stitches: List<StitchPoint>,
@@ -38,11 +70,30 @@ data class DheDesign(
     val jumpCount: Int,
     val specialCount: Int,
     val colorChangeCount: Int = 0,
-    val headerWidthUnits: Int = 0,
-    val headerHeightUnits: Int = 0,
     val colorCount: Int = palette.size,
     val streamStartOffset: Int = 0,
     val streamByteLength: Int = 0,
     val isCoordinateDecoderReady: Boolean = stitches.isNotEmpty(),
-    val calibrationWarning: String? = null
-)
+    val report: DecodeReport = DecodeReport(
+        streamStartOffset = streamStartOffset,
+        hasEndRun = true,
+        biasPhaseChecksumPassed = true,
+        alternationRate = 1f,
+        coordsOutsideAlphabetShare = 0f,
+        longStitchesOver12_1MmShare = 0f,
+        directionMargin = 2f,
+        longOffsetsCalibrated = true,
+        longSubA = null,
+        longSubB = null,
+        recordsDecoded = normalStitchCount + jumpCount + specialCount + colorChangeCount,
+        totalRecords = normalStitchCount + jumpCount + specialCount + colorChangeCount,
+        confidence = DecodeConfidence.Verified
+    )
+) {
+    val calibrationWarning: String?
+        get() = when (val conf = report.confidence) {
+            is DecodeConfidence.LowConfidence -> conf.reasons.joinToString(" • ")
+            is DecodeConfidence.Unrecognized -> "${conf.stage}: ${conf.reason}"
+            DecodeConfidence.Verified -> null
+        }
+}

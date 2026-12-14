@@ -1,0 +1,146 @@
+{
+  "samples": [
+    {
+      "id": "6-PATTA",
+      "file": "6-PATTA ++/6-PATTA ++.DHE",
+      "referenceCsv": "6-PATTA ++/DOC-20261211-WA0000.csv",
+      "csvIsPartial": true,
+      "csvRows": 131449,
+      "expectedCounts": {
+        "normalStitches": 228306,
+        "jumps": 1217,
+        "sequins": 10992,
+        "colorChanges": 47
+      },
+      "expectedBoundsMm": {
+        "width": 414.2,
+        "height": 1123.8
+      },
+      "expectedOffsets": {
+        "biasY": 41,
+        "biasX": 35,
+        "longSubA": 37,
+        "longSubB": 38
+      },
+      "expectedConfidence": "Verified"
+    },
+    {
+      "id": "154_TOP",
+      "file": "154 TOP__/154_TOP____.DHE",
+      "referenceCsv": "154 TOP__/154 TOP____.csv",
+      "csvIsPartial": false,
+      "csvRows": 59029,
+      "expectedCounts": {
+        "normalStitches": 58150,
+        "jumps": 878,
+        "sequins": 14378,
+        "colorChanges": 0
+      },
+      "expectedBoundsMm": {
+        "width": 702.2,
+        "height": 1197.4
+      },
+      "expectedOffsets": {
+        "biasY": 48,
+        "biasX": 39,
+        "longSubA": 39,
+        "longSubB": 30
+      },
+      "expectedConfidence": "Verified"
+    },
+    {
+      "id": "130_TOP",
+      "file": "130 TOP_HALKI/130_TOP_HALKI.DHE",
+      "referenceCsv": "130 TOP_HALKI/130 TOP_HALKI.csv",
+      "csvIsPartial": false,
+      "csvRows": 42252,
+      "knownCsvDifferences": {
+        "yUnitDiffRows": 6,
+        "extraTrailingCsvRows": 3
+      },
+      "expectedCounts": {
+        "normalStitches": 41187,
+        "jumps": 1061,
+        "sequins": 16822,
+        "colorChanges": 0
+      },
+      "expectedBoundsMm": {
+        "width": 833.5,
+        "height": 1078.7
+      },
+      "expectedOffsets": {
+        "biasY": 7,
+        "biasX": 59,
+        "longSubA": 14,
+        "longSubB": 37
+      },
+      "expectedConfidence": "Verified"
+    },
+    {
+      "id": "9",
+      "file": "9/9.DHE",
+      "referenceCsv": null,
+      "expectedCounts": {
+        "normalStitches": 95145,
+        "jumps": 869,
+        "sequins": 8937,
+        "colorChanges": 15
+      },
+      "expectedBoundsMm": {
+        "width": 752.7,
+        "height": 734.6
+      },
+      "expectedOffsets": {
+        "biasY": 2,
+        "biasX": 60,
+        "longSubA": 35,
+        "longSubB": 44
+      },
+      "expectedConfidence": "Verified"
+    },
+    {
+      "id": "12",
+      "file": "12/12.DHE",
+      "referenceCsv": null,
+      "expectedCounts": {
+        "normalStitches": 99148,
+        "jumps": 768,
+        "sequins": 8304,
+        "colorChanges": 15
+      },
+      "expectedBoundsMm": {
+        "width": 742.2,
+        "height": 733.9
+      },
+      "expectedOffsets": {
+        "biasY": 60,
+        "biasX": 37,
+        "longSubA": 46,
+        "longSubB": 27
+      },
+      "expectedConfidence": "Verified"
+    },
+    {
+      "id": "17",
+      "file": "17/17.DHE",
+      "referenceCsv": null,
+      "expectedCounts": {
+        "normalStitches": 101493,
+        "jumps": 1252,
+        "sequins": 11597,
+        "colorChanges": 15
+      },
+      "expectedBoundsMm": {
+        "width": 727.1,
+        "height": 739.2
+      },
+      "expectedOffsets": {
+        "biasY": 59,
+        "biasX": 49,
+        "longSubA": 43,
+        "longSubB": 46
+      },
+      "expectedConfidence": "Verified"
+    }
+  ]
+}

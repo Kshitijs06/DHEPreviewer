@@ -37,7 +37,8 @@ internal fun DheControlPanel(
     onToggleJumps: () -> Unit,
     onToggleSequins: () -> Unit,
     onResetView: () -> Unit,
-    onProgressChange: (Float) -> Unit
+    onProgressChange: (Float) -> Unit,
+    onShowDecodeDetails: () -> Unit = {}
 ) {
     val hasStitches = design.stitches.isNotEmpty()
     var selectedSwatchIdx by remember(design) { mutableIntStateOf(0) }
@@ -53,8 +54,13 @@ internal fun DheControlPanel(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 StatChip(
-                    "Header Extents",
-                    "${design.headerWidthUnits} × ${design.headerHeightUnits}"
+                    "Size",
+                    String.format(
+                        Locale.US,
+                        "%.1f×%.1f mm",
+                        design.bounds.widthMm,
+                        design.bounds.heightMm
+                    )
                 )
                 StatChip("Colors", "${design.colorCount}")
                 StatChip("Payload", "${design.streamByteLength} B")
@@ -180,6 +186,11 @@ internal fun DheControlPanel(
                     enabled = hasStitches
                 ) {
                     Text("Reset View")
+                }
+                OutlinedButton(
+                    onClick = onShowDecodeDetails
+                ) {
+                    Text("Decode details")
                 }
             }
 
