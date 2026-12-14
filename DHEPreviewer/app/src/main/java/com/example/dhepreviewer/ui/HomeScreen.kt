@@ -84,7 +84,7 @@ internal fun HomeScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "Preview .dhe Embroidery Designs",
+                        text = "Preview Embroidery Designs",
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
                         color = colors.primaryText
@@ -101,7 +101,7 @@ internal fun HomeScreen(
                     ) {
                         OpenFileIcon(tint = MaterialTheme.colorScheme.onPrimary, iconSize = 18.dp)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Open .dhe file")
+                        Text("Open embroidery file")
                     }
                 }
             }
@@ -139,7 +139,7 @@ internal fun HomeScreen(
                         .border(1.dp, colors.borderSubtle, RoundedCornerShape(12.dp))
                 ) {
                     Text(
-                        text = "No recent files yet. Open a .dhe file and it will appear here.",
+                        text = "No recent files yet. Open a .dhe, .dha, or .dhp file and it will appear here.",
                         fontSize = 13.sp,
                         color = colors.mutedText,
                         modifier = Modifier.padding(16.dp)

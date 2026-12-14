@@ -1,6 +1,6 @@
 # DHE Studio — Complete Engineering Handoff & Rulebook
 
-**Repository Branch:** `dhepreviewer-v5` (branched from `main` `53760c2`)  
+**Repository Branch:** `feature/dha-dhp-support` (branched from `dhepreviewer-v5`)
 **Last Updated:** 2026-12-14  
 **Gradle / Android Studio Project Root:** [DHEPreviewer/](DHEPreviewer/)  
 **App Package / ID:** `com.example.dhepreviewer`  
@@ -10,13 +10,13 @@
 
 ## 1. Purpose & Strict Scope
 
-**DHE Studio** is a native Android preview-only viewer for proprietary `.dhe` computerized embroidery files. It parses `.dhe` binaries locally on-device using statistical/structural format invariants, validates decoding integrity before displaying anything, and renders interactive multi-color stitch paths with zoom/pan, jump/sequin overlays, palette inspection, and decoding diagnostics.
+**DHE Studio** is a native Android preview-only viewer for proprietary `.dhe`, `.dha`, and `.dhp` computerized embroidery files. It parses designs locally on-device using structural format invariants, validates decoding integrity before displaying anything, and renders interactive multi-color stitch paths with zoom/pan, jump/sequin overlays, palette inspection, and decoding diagnostics.
 
 ### Scope Boundaries
-- **IN SCOPE:** Opening, validating, decoding, and previewing `.dhe` embroidery designs (`Verified`, `LowConfidence`, or rejected `Unrecognized` with shareable diagnostic metadata).
+- **IN SCOPE:** Opening, validating, decoding, and previewing `.dhe`, `.dha`, and `.dhp` embroidery designs (`Verified`, `LowConfidence`, or rejected `Unrecognized` with shareable diagnostic metadata).
 - **OUT OF SCOPE (BY DESIGN):**
   - No conversion or export to `.dst` or any other machine format.
-  - No `.dha` or `.dhp` support.
+  - No claim of reference-verified DHA geometry until genuine DHA exports are available.
   - No whole-file export inside diagnostic reports (diagnostic shares include only metadata + first 96 bytes from `0x0538` in hex).
 
 ---
@@ -181,11 +181,11 @@ Also tested earlier in `v4` AVD runs (not bundled in `samples/`, pending re-test
 
 ### New-PC Setup (macOS / Windows / Linux)
 1. Install **JDK `17`–`21`** and **Android SDK Platform `34`** (or open `DHEPreviewer/` in Android Studio to install automatically).
-2. Clone the repository and check out `dhepreviewer-v5`:
+2. Clone the repository and check out `feature/dha-dhp-support` (or `dhepreviewer-v5` for DHE-only behavior):
    ```bash
    git clone <repo-url> DHEPreviewer
    cd DHEPreviewer
-   git checkout dhepreviewer-v5
+   git checkout feature/dha-dhp-support
    ```
 3. Create `DHEPreviewer/local.properties` (git-ignored, machine-specific):
    - macOS: `sdk.dir=/Users/<you>/Library/Android/sdk`
@@ -203,7 +203,9 @@ Also tested earlier in `v4` AVD runs (not bundled in `samples/`, pending re-test
    gradlew.bat installDebug
    ```
 
-### Test Coverage in [DheParserTest.kt](DHEPreviewer/app/src/test/java/com/example/dhepreviewer/parser/DheParserTest.kt) (`16` tests — latest run: `16 passed, 0 failed, 0 skipped` in `3.173s`)
+### Test Coverage (`26` tests — original DHE suite plus DHA, DHP, and router coverage)
+
+The original [DheParserTest.kt](DHEPreviewer/app/src/test/java/com/example/dhepreviewer/parser/DheParserTest.kt) contains `16` tests:
 1. Manifest validation across all 6 real `.DHE` binaries + full CSV row-by-row checks (`6-PATTA`, `154_TOP`, `130_TOP`).
 2. `6-PATTA` path lengths (`815.3 cm` jump, `7.0 mm` max, `695.1 m` stitch) & PDF fallback colors (`#00CED1`, `#0080FF`).
 3. Null-payload movement skipping vs preserved color-change points & shifted stream start location (`0x0568`).
@@ -225,3 +227,16 @@ Also tested earlier in `v4` AVD runs (not bundled in `samples/`, pending re-test
 3. **`6-PATTA` CSV partial coverage:** `DOC-20261211-WA0000.csv` covers only rows `0..131,448` (~57%); remainder is checked via aggregate PDF/screenshot statistics.
 4. **Zero-jump files:** Files/prefixes with no long jumps cannot calibrate `(longSubA, longSubB)` statistically (`longOffsetsCalibrated = false` -> `LowConfidence`).
 5. **Unexplained container patterns:** Full algebraic formula generating per-file opcode tables and why the `(-, -)` pair permits non-bipartite transitions remain open.
+
+---
+
+## 9. DHA / DHP Support Branch
+
+The `feature/dha-dhp-support` branch adds content-first routing through `EmbroideryParser` and two format-specific entry points:
+
+- `DhpParser`: validates the 184-byte container, discovers reciprocal-linked 20+12N chunks, follows native component order, and decodes absolute 0.01 mm coordinates and kind-0/1/2/7 records. All 309,948 supplied DHP CSV rows match exactly. `9.DHP` is `Verified`; closed-decoy exclusions in the other files produce explicit `LowConfidence` warnings.
+- `DhaParser`: uses the DHE rolling-bias variant but identifies/removes the anchor jump pair before selecting primary stitches. All DHA output remains provisional `LowConfidence`; DHP CSVs are not accepted as exact DHA ground truth.
+
+See [DHA_DHP_FORMAT_FINDINGS.md](DHA_DHP_FORMAT_FINDINGS.md) for the complete rules and [docs/SCOREBOARD.md](docs/SCOREBOARD.md) for per-sample status. New tests add five DHP tests, three DHA tests, and two router tests to the original 16 DHE tests (`26` total).
+
+Remaining branch-specific work: recover native DHP visibility and file-resident RGB palettes, obtain genuine DHA reference exports, and gather more real files before generalizing the closed-component and DHA calibration heuristics.

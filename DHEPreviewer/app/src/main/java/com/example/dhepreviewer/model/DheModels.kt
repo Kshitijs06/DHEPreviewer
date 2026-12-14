@@ -9,6 +9,12 @@ enum class StitchType {
     SEQUIN
 }
 
+enum class DesignFormat(val extension: String) {
+    DHE("dhe"),
+    DHA("dha"),
+    DHP("dhp")
+}
+
 data class StitchPoint(
     val x: Float,
     val y: Float,
@@ -50,7 +56,8 @@ data class DecodeReport(
     val longSubB: Int?,
     val recordsDecoded: Int,
     val totalRecords: Int,
-    val confidence: DecodeConfidence
+    val confidence: DecodeConfidence,
+    val formatMetrics: Map<String, String> = emptyMap()
 )
 
 /** Thrown when a file fails structural or statistical validation at a pipeline stage. */
@@ -65,6 +72,8 @@ data class DheDesign(
     val fileName: String,
     val stitches: List<StitchPoint>,
     val palette: List<Color>,
+    val paletteIndices: List<Int> = palette.indices.toList(),
+    val format: DesignFormat = DesignFormat.DHE,
     val bounds: DesignBounds,
     val normalStitchCount: Int,
     val jumpCount: Int,

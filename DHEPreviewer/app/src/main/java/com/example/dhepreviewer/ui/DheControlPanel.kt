@@ -93,6 +93,7 @@ internal fun DheControlPanel(
                 Spacer(modifier = Modifier.height(10.dp))
                 val clampedIdx = selectedSwatchIdx.coerceIn(0, design.palette.lastIndex)
                 val selectedColor = design.palette[clampedIdx]
+                val selectedPaletteIndex = design.paletteIndices.getOrElse(clampedIdx) { clampedIdx }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -104,7 +105,7 @@ internal fun DheControlPanel(
                         color = colors.mutedText
                     )
                     Text(
-                        text = "#${clampedIdx + 1}  ${formatHex(selectedColor)}",
+                        text = "#${selectedPaletteIndex + 1}  ${formatHex(selectedColor)}",
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace,
                         color = colors.primaryText
@@ -116,6 +117,7 @@ internal fun DheControlPanel(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     itemsIndexed(design.palette) { index, swatchColor ->
+                        val paletteIndex = design.paletteIndices.getOrElse(index) { index }
                         val isSelected = index == clampedIdx
                         val borderColor = if (isSelected) {
                             colors.primaryText
@@ -145,7 +147,7 @@ internal fun DheControlPanel(
                             )
                             Column {
                                 Text(
-                                    text = "#${index + 1}",
+                                    text = "#${paletteIndex + 1}",
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = colors.primaryText

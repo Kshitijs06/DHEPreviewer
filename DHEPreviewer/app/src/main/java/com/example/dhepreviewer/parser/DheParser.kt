@@ -4,6 +4,7 @@ import androidx.compose.ui.graphics.Color
 import com.example.dhepreviewer.model.DecodeConfidence
 import com.example.dhepreviewer.model.DecodeReport
 import com.example.dhepreviewer.model.DesignBounds
+import com.example.dhepreviewer.model.DesignFormat
 import com.example.dhepreviewer.model.DheDesign
 import com.example.dhepreviewer.model.StitchPoint
 import com.example.dhepreviewer.model.StitchType
@@ -11,6 +12,11 @@ import com.example.dhepreviewer.model.UnrecognizedDheException
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+
+internal enum class BiasStreamVariant {
+    DHE,
+    DHA
+}
 
 /**
  * Self-calibrating `.dhe` stitch stream parser implementing modular stages A–G
@@ -77,7 +83,14 @@ object DheParser {
     )
 
     /** Parses `.dhe` bytes and attaches the diagnostic [DecodeReport]. Throws [UnrecognizedDheException] on invalid input. */
-    fun parseWithReport(fileName: String, bytes: ByteArray): DheDesign {
+    fun parseWithReport(fileName: String, bytes: ByteArray): DheDesign =
+        parseWithReportVariant(fileName, bytes, BiasStreamVariant.DHE)
+
+    internal fun parseWithReportVariant(
+        fileName: String,
+        bytes: ByteArray,
+        variant: BiasStreamVariant
+    ): DheDesign {
         if (bytes.size < DheFormat.MIN_VALID_FILE_BYTES) {
             throw UnrecognizedDheException(
                 stage = "Stage A",
@@ -97,7 +110,7 @@ object DheParser {
         val streamStart = locateStream(bytes, colorCount)
         val head = readHead(bytes, streamStart)
         val scanned = scanStream(bytes, head)
-        val solved = solveOpcodes(scanned)
+        val solved = solveOpcodes(scanned, variant)
         val calibration = calibrateLongOffsets(scanned, solved)
 
         val entries = ArrayList<RawEntry>(scanned.count)
@@ -274,7 +287,7 @@ object DheParser {
             }
         }
 
-        val report = verifyAndBuildReport(
+        val baseReport = verifyAndBuildReport(
             scanned = scanned,
             solved = solved,
             calibration = calibration,
@@ -283,6 +296,19 @@ object DheParser {
             stitchRecordCount = stitchRecordCount,
             emittedPointCount = stitches.size
         )
+        val report = if (variant == BiasStreamVariant.DHA) {
+            val referenceWarning = "DHA geometry is provisional until a genuine DHA reference export is available"
+            val confidence = when (val confidence = baseReport.confidence) {
+                DecodeConfidence.Verified -> DecodeConfidence.LowConfidence(listOf(referenceWarning))
+                is DecodeConfidence.LowConfidence -> DecodeConfidence.LowConfidence(
+                    confidence.reasons + referenceWarning
+                )
+                is DecodeConfidence.Unrecognized -> confidence
+            }
+            baseReport.copy(confidence = confidence)
+        } else {
+            baseReport
+        }
 
         if (report.confidence is DecodeConfidence.Unrecognized) {
             throw UnrecognizedDheException(
@@ -296,6 +322,7 @@ object DheParser {
             fileName = fileName,
             stitches = stitches,
             palette = headerPalette,
+            format = if (variant == BiasStreamVariant.DHA) DesignFormat.DHA else DesignFormat.DHE,
             bounds = computeBounds(stitches),
             normalStitchCount = normalStitchCount,
             jumpCount = jumpCount,
@@ -520,7 +547,10 @@ object DheParser {
      * Stage D: Solve special opcodes (color change vs sequin), primary stitch bipartite pairs (`F10`),
      * attached jump pairs (`F11`), and directional signs (`F12`) directly from stream structure.
      */
-    internal fun solveOpcodes(scanned: ScannedStream): SolvedOpcodes {
+    internal fun solveOpcodes(
+        scanned: ScannedStream,
+        variant: BiasStreamVariant = BiasStreamVariant.DHE
+    ): SolvedOpcodes {
         val n = scanned.count
         val by = scanned.head.biasY
         val bx = scanned.head.biasX
@@ -582,7 +612,16 @@ object DheParser {
         coordOps.sortWith(compareByDescending<Int> { counts[it] }.thenBy { it })
 
         return if (coordOps.size >= 8) {
-            solveStandard8StitchAndJumps(scanned, coordOps, ccOps, seqOps)
+            solveStandard8StitchAndJumps(
+                scanned = scanned,
+                coordOpsSorted = coordOps,
+                counts = counts,
+                biasOnlyCounts = biasOnlyCounts,
+                longHits = longHits,
+                ccOps = ccOps,
+                seqOps = seqOps,
+                variant = variant
+            )
         } else {
             solveCompactCoordSet(scanned, counts, coordOps, ccOps, seqOps)
         }
@@ -591,10 +630,44 @@ object DheParser {
     private fun solveStandard8StitchAndJumps(
         scanned: ScannedStream,
         coordOpsSorted: List<Int>,
+        counts: IntArray,
+        biasOnlyCounts: IntArray,
+        longHits: IntArray,
         ccOps: Set<Int>,
-        seqOps: Set<Int>
+        seqOps: Set<Int>,
+        variant: BiasStreamVariant
     ): SolvedOpcodes {
-        val top8 = coordOpsSorted.subList(0, 8)
+        val anchor = scanned.head.anchorOpcode
+        val coordSet = coordOpsSorted.toHashSet()
+        val adjAll = Array(256) { IntArray(256) }
+        var prevCoord = -1
+        for (i in 0 until scanned.count) {
+            val op = scanned.opcodes[i]
+            if (op !in coordSet) continue
+            if (prevCoord >= 0) {
+                adjAll[prevCoord][op]++
+                if (prevCoord != op) adjAll[op][prevCoord]++
+            }
+            prevCoord = op
+        }
+
+        val primaryPool = if (variant == BiasStreamVariant.DHA) {
+            val anchorMate = findAnchorMate(
+                anchor = anchor,
+                coordOps = coordOpsSorted,
+                counts = counts,
+                biasOnlyCounts = biasOnlyCounts,
+                longHits = longHits,
+                adjAll = adjAll
+            )
+            coordOpsSorted.filterNot { it == anchor || it == anchorMate }
+        } else {
+            coordOpsSorted
+        }
+        if (primaryPool.size < 8) {
+            throw UnrecognizedDheException("Stage D", "Too few primary stitch opcodes after anchor-pair removal.")
+        }
+        val top8 = primaryPool.take(8)
         val top8Set = top8.toHashSet()
         val top8Index = IntArray(256) { -1 }
         for (idx in 0 until 8) top8Index[top8[idx]] = idx
@@ -675,21 +748,7 @@ object DheParser {
 
         // Pair remaining coordinate opcodes (jumps) by mutual alternation strength (`adjAll`).
         val remOps = coordOpsSorted.filter { it !in top8Set }
-        val coordSet = coordOpsSorted.toHashSet()
-        val adjAll = Array(256) { IntArray(256) }
-        var prevCoord = -1
-        for (i in 0 until scanned.count) {
-            val op = scanned.opcodes[i]
-            if (op !in coordSet) continue
-            if (prevCoord >= 0) {
-                adjAll[prevCoord][op]++
-                if (prevCoord != op) adjAll[op][prevCoord]++
-            }
-            prevCoord = op
-        }
-
         val jumpPairs = optimalJumpPairs(remOps, adjAll)
-        val anchor = scanned.head.anchorOpcode
 
         // Pre-extract non-null records once for fast 36-combination bounding-area evaluation (F12).
         val by = scanned.head.biasY
@@ -873,6 +932,46 @@ object DheParser {
             directionMargin = margin,
             anchorMatchesPlusPlus = anchorMatchesPlusPlus
         )
+    }
+
+    /** DHA: identify the anchor's jump mate before selecting the eight primary stitch opcodes. */
+    private fun findAnchorMate(
+        anchor: Int,
+        coordOps: List<Int>,
+        counts: IntArray,
+        biasOnlyCounts: IntArray,
+        longHits: IntArray,
+        adjAll: Array<IntArray>
+    ): Int {
+        fun ratio(a: Int, b: Int): Double {
+            if (maxOf(a, b) == 0) return 1.0
+            return minOf(a, b).toDouble() / maxOf(a, b).toDouble()
+        }
+
+        val ranked = coordOps.filter { it != anchor }
+            .filter { mate ->
+                ratio(counts[anchor], counts[mate]) >= DheFormat.DHA_ANCHOR_MIN_FREQUENCY_RATIO &&
+                    (maxOf(longHits[anchor], longHits[mate]) == 0 ||
+                        ratio(longHits[anchor], longHits[mate]) >= DheFormat.DHA_ANCHOR_MIN_LONG_HIT_RATIO) &&
+                    (biasOnlyCounts[anchor] < DheFormat.DHA_ANCHOR_NULL_PROFILE_MIN_COUNT ||
+                        ratio(biasOnlyCounts[anchor], biasOnlyCounts[mate]) >=
+                        DheFormat.DHA_ANCHOR_MIN_NULL_PROFILE_RATIO)
+            }
+            .map { mate ->
+                val strength = adjAll[anchor][mate].toDouble() /
+                    (2.0 * minOf(counts[anchor], counts[mate]))
+                mate to strength
+            }
+            .sortedByDescending { it.second }
+
+        val best = ranked.firstOrNull()
+        if (best == null || adjAll[anchor][best.first] == 0) {
+            throw UnrecognizedDheException("Stage D", "Could not identify the DHA anchor jump mate.")
+        }
+        if (ranked.size > 1 && best.second < ranked[1].second * DheFormat.DHA_ANCHOR_MIN_STRENGTH_MARGIN) {
+            throw UnrecognizedDheException("Stage D", "DHA anchor jump mate is ambiguous.")
+        }
+        return best.first
     }
 
     /** Fallback opcode assignment for minimal motifs (`4..7` coord opcodes, e.g. T1-only streams). */

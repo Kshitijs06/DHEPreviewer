@@ -92,7 +92,7 @@ internal fun DheStitchCanvas(
     ) {
         if (design == null) {
             Text(
-                text = "Tap 'Open .dhe' to preview an embroidery file",
+                text = "Open a .dhe, .dha, or .dhp file to preview",
                 color = themeColors.mutedText
             )
         } else if (!design.isCoordinateDecoderReady || design.stitches.isEmpty()) {

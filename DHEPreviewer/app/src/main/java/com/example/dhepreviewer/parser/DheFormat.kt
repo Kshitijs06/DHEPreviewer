@@ -92,6 +92,41 @@ object DheFormat {
     const val MIN_COORD_OP_VALID_PERCENT = 98
     const val MIN_UNWRAPPED_JUMP_DELTA = 55
 
+    /** DHA anchor-mate filters calibrated against all 3 DHAs and all 6 DHE samples. */
+    const val DHA_ANCHOR_MIN_FREQUENCY_RATIO = 0.75
+    const val DHA_ANCHOR_MIN_LONG_HIT_RATIO = 0.50
+    const val DHA_ANCHOR_MIN_NULL_PROFILE_RATIO = 0.75
+    const val DHA_ANCHOR_MIN_STRENGTH_MARGIN = 2.0
+    const val DHA_ANCHOR_NULL_PROFILE_MIN_COUNT = 20
+    const val DHA_VERSION_HINT_OFFSET = 6
+    const val DHA_VERSION_HINT_VALUE = 0
+
+    /** DHP container/chunk invariants verified against all 4 binaries and 309,948 CSV rows. */
+    const val DHP_PAYLOAD_LENGTH_OFFSET = 0x0C
+    const val DHP_HEADER_SIZE_FIELD_OFFSET = 0x1C
+    const val DHP_FILE_HEADER_SIZE = 0xB8
+    const val DHP_CHUNK_HEADER_SIZE = 20
+    const val DHP_POINT_RECORD_SIZE = 12
+    const val DHP_COLOR_CHANGE_FLAG = 0x17
+    const val DHP_COLOR_CHANGE_MASK = 0xFFFF
+    const val DHP_TERMINAL_FIRST_FLAGS = 0x15
+    const val DHP_TERMINAL_LAST_FLAGS = 0x01
+    const val DHP_COORDINATE_UNITS_PER_MM = 100f
+    const val DHP_CLOSED_DECOY_MAX_DISTANCE_SQUARED = 25
+
+    /** Reference-app default DHP colors; unknown indices remain placeholders and lower confidence. */
+    val DHP_VERIFIED_COLORS = mapOf(
+        0 to Color(0xFF009900),
+        2 to Color(0xFFFF0000),
+        4 to Color(0xFF00FFFF),
+        10 to Color(0xFFFF0000),
+        11 to Color(0xFFFFFF00),
+        14 to Color(0xFF00FF00)
+    )
+    val DHP_UNKNOWN_COLOR = Color(0xFF808080)
+    val DHP_STITCH_CHUNK_KINDS = setOf(0, 1, 2, 7)
+    val DHP_MAGIC = byteArrayOf(0x2E, 0x44, 0x48, 0x50)
+
     /** Default 15-color fallback cycle after header thread palette entries (PDF legend `#0080FF` at index 11). */
     val FALLBACK_COLORS = listOf(
         Color(0xFF00CED1), // 1: #00CED1

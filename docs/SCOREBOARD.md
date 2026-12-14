@@ -12,3 +12,15 @@ Every real `.dhe` file tested across `DHE Studio` versions, recording whether it
 | `samples/12/12.DHE` | No (wrapped stitches + alternate layout) | Pass (`Verified`, `sub = (46, 27)`, `742.2 × 733.9 mm`) | Mod-49 wrapped long stitches (`F13`), alternate bipartite spacing (`F10`), and wrapped jump band `[107..109, 61..67]`. |
 | `16.DHE` (external emulator verification in v4; not bundled in `samples/`) | Yes (on v4 after `9.DHE` fixes) | Verified in v4 AVD (`95,145` stitches, `869` jumps); not re-tested under v5 yet | Same structural family as `9.DHE`; replaced per-variant heuristics with `F10`–`F13` stages in v5. |
 | `samples/17/17.DHE` | No (rejected in v4 before `solveOpcodesViaJumpGraph` + dual ceiling wrap) | Pass (`Verified`, `sub = (43, 46)`, `727.1 × 739.2 mm`) | Non-triad opcode table and dual role ceiling wrap (`61..67` + `104..109` on both roles). Solved cleanly in v5 via bipartite 3+3 graph (`F10`), mutual jump pairing (`F11`), and area search (`F12`). |
+
+## DHA / DHP support branch
+
+| File | Status | Validation / remaining issue |
+|---|---|---|
+| `samples/DHP/9.DHP` | Pass (`Verified`) | All 104,757 CSV rows match exactly; one native chain and no closed-decoy exclusion. |
+| `samples/DHP/17.DHP` | Pass with `LowConfidence` | All 110,589 CSV rows match exactly; three closed nonterminal decoys excluded because native visibility metadata is unresolved. |
+| `samples/DHP/6-PATTA ++ (1).DHP` | Pass with `LowConfidence` | All 36,771 CSV rows match exactly; one closed nonterminal decoy excluded with an explicit warning. |
+| `samples/DHP/130 TOP+HALKI.DHP` | Pass with `LowConfidence` | All 57,831 CSV rows match exactly across three selected chains; one closed decoy excluded and fragment visibility remains heuristic. |
+| `samples/DHA/9.DHA` | Provisional (`LowConfidence`) | 91,742 normal / 4,138 jumps / 5,668 sequins; strong crossover calibration. Needs genuine DHA reference export. |
+| `samples/DHA/17.DHA` | Provisional (`LowConfidence`) | 98,365 normal / 4,359 jumps / 8,485 sequins; sparse long-offset calibration evidence. |
+| `samples/DHA/130 TOP+HALKI.DHA` | Provisional (`LowConfidence`) | Anchor mate removal prevents null jump records from displacing primary stitches; 26,366 normal / 15,882 jumps / 2,001 sequins. |

@@ -1,10 +1,12 @@
 # DHE Studio
 
-Android Jetpack Compose viewer for `.dhe` embroidery files.
+Android Jetpack Compose viewer for `.dhe`, `.dha`, and `.dhp` embroidery files.
 
 ## Features
 - **Home & Recents:** Opens to a Home screen with an **Open .dhe file** picker and a persisted **Recents** list (up to 15 files with decoded dimensions, stitch count, color count, and relative time, plus single-item removal and clear-all). System **Back** returns from the viewer to Home instead of exiting.
-- **Open `.dhe` files from anywhere:** Handles `content://` URIs (WhatsApp, Downloads, Drive, file managers) and `file://` `.dhe` / `.DHE` URIs via `ACTION_VIEW` (`singleTask` + `onNewIntent`), plus persistable read permissions for files opened through the system document picker.
+- **Open embroidery files from anywhere:** Handles `content://` URIs (WhatsApp, Downloads, Drive, file managers) and `file://` `.dhe` / `.dha` / `.dhp` URIs (including uppercase extensions) via `ACTION_VIEW` (`singleTask` + `onNewIntent`), plus persistable read permissions for files opened through the system document picker.
+- **Linked-chunk `.dhp` parsing:** Discovers reciprocal-linked stitch components, follows native component order, decodes absolute 0.01 mm coordinates, kind-0/1/2/7 records, embedded color changes, and terminal travel chains. Matches all 309,948 supplied DHP CSV rows exactly; closed-component visibility inference is explicitly low-confidence.
+- **Provisional `.dha` parsing:** Reuses verified DHE rolling-bias mechanics while identifying/removing the anchor jump pair before primary-stitch selection (required by DHA 130). DHA output remains low-confidence until genuine DHA reference exports are available. See [DHA_DHP_FORMAT_FINDINGS.md](DHA_DHP_FORMAT_FINDINGS.md).
 - **Invariant-based `.dhe` parsing (Stages A–G):** Derives stream structure purely from each file using general format invariants ([DHE_FORMAT_FINDINGS.md](DHE_FORMAT_FINDINGS.md) & [DheFormat.kt](DHEPreviewer/app/src/main/java/com/example/dhepreviewer/parser/DheFormat.kt)) with zero per-sample constants or legacy fallbacks:
   - **Stage A–C:** Locates the stream at `0x0538` (or upward scan from `max(0x100, 0x1C + 3 * colorCount)`), reads `[anchor, biasY, biasX]` from the head record, and scans forward to `00 00 00` or an aligned `>= 0x60` alternating end run while checking the bias-phase checksum (`F6`).
   - **Stage D:** Classifies color-change and sequin opcodes without hardcoded opcode lists, recovers the 4 direction classes via bipartite 2-coloring on the primary stitch transition graph (`F10`), attaches jump pairs (`F11`), and resolves direction signs via minimum bounding area (`F12`).
@@ -23,6 +25,7 @@ DHEPreviewer/
 ├── .gitignore
 ├── .gitattributes
 ├── DHE_FORMAT_FINDINGS.md
+├── DHA_DHP_FORMAT_FINDINGS.md
 ├── HANDOFF.md
 ├── README.md
 ├── docs/
@@ -34,7 +37,9 @@ DHEPreviewer/
 │   ├── 130 TOP_HALKI/                        # 130_TOP_HALKI.DHE + 130 TOP_HALKI.csv (42,252 rows) + screenshots
 │   ├── 9/                                    # 9.DHE
 │   ├── 12/                                   # 12.DHE
-│   └── 17/                                   # 17.DHE
+│   ├── 17/                                   # 17.DHE
+│   ├── DHA/                                  # 3 DHA binaries (provisional geometry)
+│   └── DHP/                                  # 4 DHP binaries + complete CSV/stat references
 └── DHEPreviewer/                             # Gradle / Android Studio project root
     ├── build.gradle.kts
     ├── gradle.properties
@@ -50,6 +55,9 @@ DHEPreviewer/
             │   ├── model/DheModels.kt
             │   ├── parser/DheFormat.kt
             │   ├── parser/DheParser.kt
+            │   ├── parser/DhaParser.kt
+            │   ├── parser/DhpParser.kt
+            │   ├── parser/EmbroideryParser.kt
             │   └── ui/
             │       ├── DheCanvas.kt
             │       ├── DheControlPanel.kt
@@ -58,7 +66,10 @@ DHEPreviewer/
             │       ├── StudioIcons.kt
             │       └── theme/Theme.kt
             └── test/java/com/example/dhepreviewer/parser/
-                └── DheParserTest.kt
+                ├── DheParserTest.kt
+                ├── DhaParserTest.kt
+                ├── DhpParserTest.kt
+                └── EmbroideryParserTest.kt
 ```
 
 ## Building & Testing (New PC Setup)
@@ -77,5 +88,5 @@ DHEPreviewer/
    ```
 
 ## Notes & Scope
-- **Preview-only:** Renders `.dhe` files locally on-device; does **not** export `.dst` or open `.dha` / `.dhp`.
-- **Tested Real Files:** All 6 samples in `samples/manifest.json` (`6-PATTA ++.DHE`, `154_TOP____.DHE`, `130_TOP_HALKI.DHE`, `9.DHE`, `12.DHE`, `17.DHE`) are verified in CI (`DheParserTest` — `16` tests covering manifest validation, full CSV comparisons, 9 in-memory mutation probes, 220 randomized synthetic seeds, and the no-hardcoding guard test). See [docs/SCOREBOARD.md](docs/SCOREBOARD.md) and [DHE_FORMAT_FINDINGS.md](DHE_FORMAT_FINDINGS.md) for known open items (`130_TOP_HALKI.csv` 6-row `0.1 mm` Y diff and 3 extra trailing rows, partial CSV on `6-PATTA ++`, uncalibrated zero-jump streams).
+- **Preview-only:** Renders `.dhe`, `.dha`, and `.dhp` files locally on-device; does **not** export `.dst` or other machine formats.
+- **Tested Real Files:** The original 6 DHE samples retain their 16 regression tests. Four DHP samples are compared against every supplied CSV row, three DHA samples have provisional geometry tests, and content/extension routing has dedicated tests (`26` total tests). See [docs/SCOREBOARD.md](docs/SCOREBOARD.md), [DHE_FORMAT_FINDINGS.md](DHE_FORMAT_FINDINGS.md), and [DHA_DHP_FORMAT_FINDINGS.md](DHA_DHP_FORMAT_FINDINGS.md) for confidence status and known open items.

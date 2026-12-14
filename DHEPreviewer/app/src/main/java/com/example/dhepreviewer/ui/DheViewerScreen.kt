@@ -29,9 +29,10 @@ import com.example.dhepreviewer.data.RecentDesignEntry
 import com.example.dhepreviewer.data.StudioPreferences
 import com.example.dhepreviewer.model.DecodeConfidence
 import com.example.dhepreviewer.model.DecodeReport
+import com.example.dhepreviewer.model.DesignFormat
 import com.example.dhepreviewer.model.DheDesign
 import com.example.dhepreviewer.model.UnrecognizedDheException
-import com.example.dhepreviewer.parser.DheParser
+import com.example.dhepreviewer.parser.EmbroideryParser
 import com.example.dhepreviewer.ui.theme.AppThemeMode
 import com.example.dhepreviewer.ui.theme.CanvasBgMode
 import com.example.dhepreviewer.ui.theme.DheTheme
@@ -89,8 +90,8 @@ fun DheViewerScreen(
                 val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                     ?: throw IllegalStateException("Unable to read file stream.")
                 loadedSize = bytes.size
-                headHex = DheParser.formatDiagnosticHeadHex(bytes)
-                DheParser.parseWithReport(fileName, bytes)
+                headHex = EmbroideryParser.formatDiagnosticHeadHex(fileName, bytes)
+                EmbroideryParser.parseWithReport(fileName, bytes)
             }
             design = parsed
             errorMsg = null
@@ -114,9 +115,9 @@ fun DheViewerScreen(
         } catch (e: Exception) {
             diagnosticReportText = null
             errorMsg = if (fallbackName != null) {
-                "Unable to re-open $fallbackName. Open it again using 'Open .dhe file'."
+                "Unable to re-open $fallbackName. Open it again using 'Open embroidery file'."
             } else {
-                e.message ?: "Failed to parse .dhe file"
+                e.message ?: "Failed to parse embroidery file"
             }
         }
     }
@@ -391,7 +392,10 @@ fun DheViewerScreen(
                         sheetState = sheetState,
                         containerColor = themeColors.panelSurface
                     ) {
-                        DecodeDetailsSheetContent(report = activeDesign.report)
+                        DecodeDetailsSheetContent(
+                            report = activeDesign.report,
+                            format = activeDesign.format
+                        )
                     }
                 }
             }
@@ -447,7 +451,7 @@ private fun AppOptionsDrawerContent(
             )
 
             NavigationDrawerItem(
-                label = { Text("Open .dhe file") },
+                label = { Text("Open embroidery file") },
                 icon = { OpenFileIcon(tint = colors.primaryText) },
                 selected = false,
                 onClick = onOpenFile
@@ -554,7 +558,7 @@ private fun resolveFileName(
 }
 
 @Composable
-private fun DecodeDetailsSheetContent(report: DecodeReport) {
+private fun DecodeDetailsSheetContent(report: DecodeReport, format: DesignFormat) {
     val colors = DheTheme.colors
     val confidenceLabel = when (val conf = report.confidence) {
         DecodeConfidence.Verified -> "Verified"
@@ -593,18 +597,22 @@ private fun DecodeDetailsSheetContent(report: DecodeReport) {
             DecodeConfidence.Verified -> Unit
         }
         HorizontalDivider(color = colors.borderSubtle)
+        DetailRow("Format", format.extension.uppercase())
         DetailRow("Stream start", "0x${report.streamStartOffset.toString(16).uppercase()}")
         DetailRow("Records decoded", "${report.recordsDecoded} / ${report.totalRecords}")
         DetailRow("End run detected", "${report.hasEndRun}")
-        DetailRow("Phase checksum", report.biasPhaseChecksumPassed?.toString() ?: "N/A (no end run)")
-        DetailRow("Alternation rate", String.format(Locale.US, "%.4f", report.alternationRate))
-        DetailRow("Outside 0..109", String.format(Locale.US, "%.4f%%", report.coordsOutsideAlphabetShare * 100f))
-        DetailRow("Stitches > 12.1 mm", String.format(Locale.US, "%.4f%%", report.longStitchesOver12_1MmShare * 100f))
-        DetailRow("Direction margin", String.format(Locale.US, "%.2fx", report.directionMargin))
-        DetailRow(
-            "Long offsets calibrated",
-            if (report.longOffsetsCalibrated) "true (A=${report.longSubA}, B=${report.longSubB})" else "false"
-        )
+        if (format != DesignFormat.DHP) {
+            DetailRow("Phase checksum", report.biasPhaseChecksumPassed?.toString() ?: "N/A (no end run)")
+            DetailRow("Alternation rate", String.format(Locale.US, "%.4f", report.alternationRate))
+            DetailRow("Outside 0..109", String.format(Locale.US, "%.4f%%", report.coordsOutsideAlphabetShare * 100f))
+            DetailRow("Stitches > 12.1 mm", String.format(Locale.US, "%.4f%%", report.longStitchesOver12_1MmShare * 100f))
+            DetailRow("Direction margin", String.format(Locale.US, "%.2fx", report.directionMargin))
+            DetailRow(
+                "Long offsets calibrated",
+                if (report.longOffsetsCalibrated) "true (A=${report.longSubA}, B=${report.longSubB})" else "false"
+            )
+        }
+        report.formatMetrics.forEach { (label, value) -> DetailRow(label, value) }
         Spacer(modifier = Modifier.height(12.dp))
     }
 }
@@ -634,7 +642,7 @@ private fun buildDiagnosticReportText(
     appendLine("File size: $fileSize bytes")
     appendLine("Failed stage: $stage")
     appendLine("Reason: $reason")
-    appendLine("Head bytes @ 0x538 (max 96B): $headHex")
+    appendLine("Diagnostic head bytes (max 96B): $headHex")
     if (report != null) {
         appendLine("DecodeReport:")
         appendLine("  streamStartOffset=0x${report.streamStartOffset.toString(16)}")
