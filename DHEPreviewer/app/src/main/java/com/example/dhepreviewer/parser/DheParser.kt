@@ -5,6 +5,7 @@ import com.example.dhepreviewer.model.DecodeConfidence
 import com.example.dhepreviewer.model.DecodeReport
 import com.example.dhepreviewer.model.DesignBounds
 import com.example.dhepreviewer.model.DheDesign
+import com.example.dhepreviewer.model.ExtractedDheProfile
 import com.example.dhepreviewer.model.StitchPoint
 import com.example.dhepreviewer.model.StitchType
 import com.example.dhepreviewer.model.UnrecognizedDheException
@@ -46,13 +47,27 @@ object DheParser {
         val dySign: Int
     )
 
+    internal data class OpcodeTableExtracted(
+        val ppStitch: Pair<Int, Int>?,
+        val pmStitch: Pair<Int, Int>?,
+        val mpStitch: Pair<Int, Int>?,
+        val mmStitch: Pair<Int, Int>?,
+        val ppJump: Pair<Int, Int>?,
+        val pmJump: Pair<Int, Int>?,
+        val mpJump: Pair<Int, Int>?,
+        val mmJump: Pair<Int, Int>?,
+        val sequinOpcodes: List<Int>,
+        val colorChangeOpcodes: List<Int>
+    )
+
     internal data class SolvedOpcodes(
         val moveSpecs: Map<Int, MoveSpec>,
         val sequinOpcodes: Set<Int>,
         val colorChangeOpcodes: Set<Int>,
         val alternationRate: Float,
         val directionMargin: Float,
-        val anchorMatchesPlusPlus: Boolean
+        val anchorMatchesPlusPlus: Boolean,
+        val extractedTable: OpcodeTableExtracted
     )
 
     internal data class LongCalibration(
@@ -275,6 +290,7 @@ object DheParser {
         }
 
         val report = verifyAndBuildReport(
+            bytes = bytes,
             scanned = scanned,
             solved = solved,
             calibration = calibration,
@@ -719,10 +735,11 @@ object DheParser {
             val opToClass: IntArray,
             val classSigns: Array<Pair<Int, Int>>,
             val jumpSet: Set<Int>,
-            val anchorIsPlusPlus: Boolean
+            val anchorIsPlusPlus: Boolean,
+            val stitchPairs: Array<Pair<Int, Int>>,
+            val jumpPairsByClass: Array<Pair<Int, Int>?>
         )
 
-        val candidates = ArrayList<AreaCandidate>(72)
         val jumpSet = remOps.toHashSet()
         // When F10 self-loops are absent (`bestMmSelf == 0`), also allow `bestMmPair` to rotate across the 3 non-pp signs or even be unconstrained if `bestMmSelf == 0`.
         val signPerms: List<Array<Pair<Int, Int>>> = if (bestMmSelf > 0 || bestIntra > 0) {
@@ -741,104 +758,140 @@ object DheParser {
             )
         }
 
-        for (ai in 0 until 3) {
-            val aPp = bestA3[ai]
-            val ra = IntArray(2)
-            var ri = 0
-            for (k in 0 until 3) if (k != ai) ra[ri++] = bestA3[k]
+        fun buildCandidates(allowSplitJumps: Boolean): ArrayList<AreaCandidate> {
+            val list = ArrayList<AreaCandidate>(72)
+            for (ai in 0 until 3) {
+                val aPp = bestA3[ai]
+                val ra = IntArray(2)
+                var ri = 0
+                for (k in 0 until 3) if (k != ai) ra[ri++] = bestA3[k]
 
-            for (bi in 0 until 3) {
-                val bPp = bestB3[bi]
-                val rb = IntArray(2)
-                var rbi = 0
-                for (k in 0 until 3) if (k != bi) rb[rbi++] = bestB3[k]
+                for (bi in 0 until 3) {
+                    val bPp = bestB3[bi]
+                    val rb = IntArray(2)
+                    var rbi = 0
+                    for (k in 0 until 3) if (k != bi) rb[rbi++] = bestB3[k]
 
-                val pp = aPp to bPp
-                val matchings = arrayOf(
-                    (ra[0] to rb[0]) to (ra[1] to rb[1]),
-                    (ra[0] to rb[1]) to (ra[1] to rb[0])
-                )
-                for ((p1, p2) in matchings) {
-                    val classes = arrayOf(pp, p1, p2, bestMmPair)
-                    for (signs in signPerms) {
+                    val pp = aPp to bPp
+                    val matchings = arrayOf(
+                        (ra[0] to rb[0]) to (ra[1] to rb[1]),
+                        (ra[0] to rb[1]) to (ra[1] to rb[0])
+                    )
+                    for ((p1, p2) in matchings) {
+                        val classes = arrayOf(pp, p1, p2, bestMmPair)
+                        for (signs in signPerms) {
 
-                        val opToClass = IntArray(256) { -1 }
-                        for (ci in 0 until 4) {
-                            opToClass[classes[ci].first] = ci
-                            opToClass[classes[ci].second] = ci
-                        }
-
-                        // Attach jump pairs using F11 (`op - 1` into stitch classes, bijective fallback via `adjAll`).
-                        val jpAssigned = IntArray(jumpPairs.size) { -1 }
-                        val usedClasses = BooleanArray(4)
-                        var splitJumpCount = 0
-                        for (ji in jumpPairs.indices) {
-                            val (u, v) = jumpPairs[ji]
-                            val hitU = if (u > 0) opToClass[u - 1] else -1
-                            val hitV = if (v > 0) opToClass[v - 1] else -1
-                            if (hitU >= 0 && hitV >= 0 && hitU != hitV) splitJumpCount++
-                            val chosen = when {
-                                hitU >= 0 && (hitV < 0 || hitU == hitV) && !usedClasses[hitU] -> hitU
-                                hitV >= 0 && hitU < 0 && !usedClasses[hitV] -> hitV
-                                hitU >= 0 && !usedClasses[hitU] -> hitU
-                                hitV >= 0 && !usedClasses[hitV] -> hitV
-                                else -> -1
-                            }
-                            if (chosen >= 0) {
-                                jpAssigned[ji] = chosen
-                                usedClasses[chosen] = true
-                            }
-                        }
-                        if (splitJumpCount > 0) continue
-                        for (ji in jumpPairs.indices) {
-                            if (jpAssigned[ji] >= 0) continue
-                            val (u, v) = jumpPairs[ji]
-                            var bestCi = -1
-                            var bestAdj = -1
+                            val opToClass = IntArray(256) { -1 }
                             for (ci in 0 until 4) {
-                                if (usedClasses[ci]) continue
-                                val cAdj = adjAll[u][classes[ci].first] + adjAll[u][classes[ci].second] +
-                                    adjAll[v][classes[ci].first] + adjAll[v][classes[ci].second]
-                                if (cAdj > bestAdj) {
-                                    bestAdj = cAdj
-                                    bestCi = ci
+                                opToClass[classes[ci].first] = ci
+                                opToClass[classes[ci].second] = ci
+                            }
+
+                            // Attach jump pairs using F11 (`op - 1` into stitch classes, bijective fallback via `adjAll`).
+                            val jpAssigned = IntArray(jumpPairs.size) { -1 }
+                            val usedClasses = BooleanArray(4)
+                            var splitJumpCount = 0
+                            for (ji in jumpPairs.indices) {
+                                val (u, v) = jumpPairs[ji]
+                                val hitU = if (u > 0) opToClass[u - 1] else -1
+                                val hitV = if (v > 0) opToClass[v - 1] else -1
+                                if (hitU >= 0 && hitV >= 0 && hitU != hitV) splitJumpCount++
+                                val chosen = when {
+                                    hitU >= 0 && (hitV < 0 || hitU == hitV) && !usedClasses[hitU] -> hitU
+                                    hitV >= 0 && hitU < 0 && !usedClasses[hitV] -> hitV
+                                    hitU >= 0 && !usedClasses[hitU] -> hitU
+                                    hitV >= 0 && !usedClasses[hitV] -> hitV
+                                    else -> -1
+                                }
+                                if (chosen >= 0) {
+                                    jpAssigned[ji] = chosen
+                                    usedClasses[chosen] = true
                                 }
                             }
-                            if (bestCi >= 0) {
-                                jpAssigned[ji] = bestCi
-                                usedClasses[bestCi] = true
+                            if (splitJumpCount > 0 && !allowSplitJumps) continue
+                            for (ji in jumpPairs.indices) {
+                                if (jpAssigned[ji] >= 0) continue
+                                val (u, v) = jumpPairs[ji]
+                                var bestCi = -1
+                                var bestAdj = -1
+                                for (ci in 0 until 4) {
+                                    if (usedClasses[ci]) continue
+                                    val cAdj = adjAll[u][classes[ci].first] + adjAll[u][classes[ci].second] +
+                                        adjAll[v][classes[ci].first] + adjAll[v][classes[ci].second]
+                                    if (cAdj > bestAdj) {
+                                        bestAdj = cAdj
+                                        bestCi = ci
+                                    }
+                                }
+                                if (bestCi >= 0) {
+                                    jpAssigned[ji] = bestCi
+                                    usedClasses[bestCi] = true
+                                }
                             }
-                        }
-                        for (ji in jumpPairs.indices) {
-                            val ci = jpAssigned[ji]
-                            if (ci >= 0) {
-                                opToClass[jumpPairs[ji].first] = ci
-                                opToClass[jumpPairs[ji].second] = ci
+                            val jumpPairsByClass = Array<Pair<Int, Int>?>(4) { null }
+                            for (ji in jumpPairs.indices) {
+                                val (u, v) = jumpPairs[ji]
+                                val hitU = if (u > 0) opToClass[u - 1] else -1
+                                val hitV = if (v > 0) opToClass[v - 1] else -1
+                                if (allowSplitJumps && hitU >= 0 && hitV >= 0 && hitU != hitV) {
+                                    opToClass[u] = hitU
+                                    opToClass[v] = hitV
+                                } else {
+                                    val ci = jpAssigned[ji]
+                                    if (ci >= 0) {
+                                        opToClass[u] = ci
+                                        opToClass[v] = ci
+                                        jumpPairsByClass[ci] = jumpPairs[ji]
+                                    }
+                                }
                             }
-                        }
+                            // Attach any unpaired jump op (e.g. anchor-only or single-mate `--` jump) via F11 (`op - 1`)
+                            for (op in remOps) {
+                                if (opToClass[op] >= 0) continue
+                                val hit = if (op > 0) opToClass[op - 1] else -1
+                                if (hit >= 0) {
+                                    opToClass[op] = hit
+                                }
+                            }
 
-                        var x = 0L
-                        var y = 0L
-                        var minX = 0L
-                        var maxX = 0L
-                        var minY = 0L
-                        var maxY = 0L
-                        for (idx in 0 until sampleCount) {
-                            val ci = opToClass[sampleOps[idx]]
-                            if (ci < 0) continue
-                            val s = signs[ci]
-                            x += sampleDxMag[idx] * s.first
-                            y += sampleDyMag[idx] * s.second
-                            if (x < minX) minX = x
-                            if (x > maxX) maxX = x
-                            if (y < minY) minY = y
-                            if (y > maxY) maxY = y
+                            var x = 0L
+                            var y = 0L
+                            var minX = 0L
+                            var maxX = 0L
+                            var minY = 0L
+                            var maxY = 0L
+                            for (idx in 0 until sampleCount) {
+                                val ci = opToClass[sampleOps[idx]]
+                                if (ci < 0) continue
+                                val s = signs[ci]
+                                x += sampleDxMag[idx] * s.first
+                                y += sampleDyMag[idx] * s.second
+                                if (x < minX) minX = x
+                                if (x > maxX) maxX = x
+                                if (y < minY) minY = y
+                                if (y > maxY) maxY = y
+                            }
+                            val area = (maxX - minX) * (maxY - minY)
+                            list.add(
+                                AreaCandidate(
+                                    area = area,
+                                    opToClass = opToClass,
+                                    classSigns = signs,
+                                    jumpSet = jumpSet,
+                                    anchorIsPlusPlus = opToClass[anchor] == 0,
+                                    stitchPairs = classes,
+                                    jumpPairsByClass = jumpPairsByClass
+                                )
+                            )
                         }
-                        val area = (maxX - minX) * (maxY - minY)
-                        candidates.add(AreaCandidate(area, opToClass, signs, jumpSet, opToClass[anchor] == 0))
                     }
                 }
             }
+            return list
+        }
+
+        val candidates = buildCandidates(allowSplitJumps = false).let {
+            if (it.isNotEmpty()) it else buildCandidates(allowSplitJumps = true)
         }
 
         // F12: Anchor pins (++); compare anchor-pinned min-area against unconstrained global min to detect mutated anchors.
@@ -865,14 +918,113 @@ object DheParser {
             }
         }
 
+        // Orient jump pairs in bipartite halves (++) / (+-) / (-+) by minimizing intra-half transitions with F11 tie-break.
+        val nonMmIndices = (0 until 4).filter { winner.classSigns[it] != (-1 to -1) }
+        val nonMmJumpIndices = nonMmIndices.filter { winner.jumpPairsByClass[it] != null }
+        val stitchHalfA = nonMmIndices.map { winner.stitchPairs[it].first }
+        val stitchHalfB = nonMmIndices.map { winner.stitchPairs[it].second }
+
+        var bestJumpMask = 0
+        var bestJumpIntra = Int.MAX_VALUE
+        var bestJumpF11 = -1
+        val maskLimit = 1 shl nonMmJumpIndices.size
+        for (mask in 0 until maskLimit) {
+            val halfA = ArrayList<Int>(stitchHalfA.size + nonMmJumpIndices.size)
+            val halfB = ArrayList<Int>(stitchHalfB.size + nonMmJumpIndices.size)
+            halfA.addAll(stitchHalfA)
+            halfB.addAll(stitchHalfB)
+            var f11Score = 0
+            for (bit in nonMmJumpIndices.indices) {
+                val ci = nonMmJumpIndices[bit]
+                val jp = winner.jumpPairsByClass[ci]!!
+                val flip = ((mask ushr bit) and 1) != 0
+                val jA = if (flip) jp.second else jp.first
+                val jB = if (flip) jp.first else jp.second
+                halfA.add(jA)
+                halfB.add(jB)
+                if (jA - 1 == winner.stitchPairs[ci].first) f11Score++
+                if (jB - 1 == winner.stitchPairs[ci].second) f11Score++
+            }
+            var intra = 0
+            for (a in halfA.indices) {
+                for (b in a until halfA.size) {
+                    intra += adjAll[halfA[a]][halfA[b]]
+                }
+            }
+            for (a in halfB.indices) {
+                for (b in a until halfB.size) {
+                    intra += adjAll[halfB[a]][halfB[b]]
+                }
+            }
+            if (intra < bestJumpIntra || (intra == bestJumpIntra && f11Score > bestJumpF11)) {
+                bestJumpIntra = intra
+                bestJumpF11 = f11Score
+                bestJumpMask = mask
+            }
+        }
+
+        val orientedJumpsByClass = arrayOfNulls<Pair<Int, Int>>(4)
+        for (ci in 0 until 4) {
+            val rawJp = winner.jumpPairsByClass[ci] ?: continue
+            val nonMmBit = nonMmJumpIndices.indexOf(ci)
+            orientedJumpsByClass[ci] = if (nonMmBit >= 0) {
+                val flip = ((bestJumpMask ushr nonMmBit) and 1) != 0
+                if (flip) rawJp.second to rawJp.first else rawJp
+            } else {
+                // `--` class: orient by F11 if applicable, else keep order
+                if (rawJp.second - 1 == winner.stitchPairs[ci].first || rawJp.first - 1 == winner.stitchPairs[ci].second) {
+                    rawJp.second to rawJp.first
+                } else {
+                    rawJp
+                }
+            }
+        }
+
+        fun findClassForSign(sx: Int, sy: Int): Int =
+            (0 until 4).firstOrNull { winner.classSigns[it].first == sx && winner.classSigns[it].second == sy } ?: -1
+
+        val ciPp = findClassForSign(1, 1)
+        val ciPm = findClassForSign(1, -1)
+        val ciMp = findClassForSign(-1, 1)
+        val ciMm = findClassForSign(-1, -1)
+
+        val (seqOrder, ccOrder) = collectSpecialOpcodeOrder(scanned, seqOps, ccOps)
+
         return SolvedOpcodes(
             moveSpecs = moveSpecs,
             sequinOpcodes = seqOps,
             colorChangeOpcodes = ccOps,
             alternationRate = alternationRate,
             directionMargin = margin,
-            anchorMatchesPlusPlus = anchorMatchesPlusPlus
+            anchorMatchesPlusPlus = anchorMatchesPlusPlus,
+            extractedTable = OpcodeTableExtracted(
+                ppStitch = if (ciPp >= 0) winner.stitchPairs[ciPp] else null,
+                pmStitch = if (ciPm >= 0) winner.stitchPairs[ciPm] else null,
+                mpStitch = if (ciMp >= 0) winner.stitchPairs[ciMp] else null,
+                mmStitch = if (ciMm >= 0) winner.stitchPairs[ciMm] else null,
+                ppJump = if (ciPp >= 0) orientedJumpsByClass[ciPp] else null,
+                pmJump = if (ciPm >= 0) orientedJumpsByClass[ciPm] else null,
+                mpJump = if (ciMp >= 0) orientedJumpsByClass[ciMp] else null,
+                mmJump = if (ciMm >= 0) orientedJumpsByClass[ciMm] else null,
+                sequinOpcodes = seqOrder,
+                colorChangeOpcodes = ccOrder
+            )
         )
+    }
+
+    private fun collectSpecialOpcodeOrder(
+        scanned: ScannedStream,
+        seqOps: Set<Int>,
+        ccOps: Set<Int>
+    ): Pair<List<Int>, List<Int>> {
+        val seqOrder = LinkedHashSet<Int>()
+        val ccOrder = LinkedHashSet<Int>()
+        for (i in 0 until scanned.count) {
+            val op = scanned.opcodes[i]
+            if (op in seqOps) seqOrder.add(op)
+            if (op in ccOps) ccOrder.add(op)
+        }
+        return seqOrder.toList() to ccOrder.toList()
     }
 
     /** Fallback opcode assignment for minimal motifs (`4..7` coord opcodes, e.g. T1-only streams). */
@@ -979,13 +1131,33 @@ object DheParser {
 
         val margin = if (bestArea > 0L) secondArea.toFloat() / bestArea.toFloat() else 1f
         val anchSpec = bestSpecs[anchor]
+        val (seqOrder, ccOrder) = collectSpecialOpcodeOrder(scanned, seqOps, ccOps)
+        fun compactPair(isJump: Boolean, sx: Int, sy: Int): Pair<Int, Int>? {
+            val matches = bestSpecs.entries
+                .filter { it.value.isJump == isJump && it.value.dxSign == sx && it.value.dySign == sy }
+                .map { it.key }
+                .sorted()
+            return if (matches.isEmpty()) null else matches.first() to matches.last()
+        }
         return SolvedOpcodes(
             moveSpecs = bestSpecs,
             sequinOpcodes = seqOps,
             colorChangeOpcodes = ccOps,
             alternationRate = 1f,
             directionMargin = margin,
-            anchorMatchesPlusPlus = anchSpec != null && anchSpec.dxSign == 1 && anchSpec.dySign == 1
+            anchorMatchesPlusPlus = anchSpec != null && anchSpec.dxSign == 1 && anchSpec.dySign == 1,
+            extractedTable = OpcodeTableExtracted(
+                ppStitch = compactPair(false, 1, 1),
+                pmStitch = compactPair(false, 1, -1),
+                mpStitch = compactPair(false, -1, 1),
+                mmStitch = compactPair(false, -1, -1),
+                ppJump = compactPair(true, 1, 1),
+                pmJump = compactPair(true, 1, -1),
+                mpJump = compactPair(true, -1, 1),
+                mmJump = compactPair(true, -1, -1),
+                sequinOpcodes = seqOrder,
+                colorChangeOpcodes = ccOrder
+            )
         )
     }
 
@@ -1017,6 +1189,12 @@ object DheParser {
             val first = ops[0]
             var bestScore = -1
             var bestList: List<Pair<Int, Int>> = emptyList()
+            if (ops.size % 2 == 1) {
+                // Odd count: allow leaving `first` unpaired so it does not steal a real mate pair.
+                val (skipScore, skipList) = solve(ops.subList(1, ops.size))
+                bestScore = skipScore
+                bestList = skipList
+            }
             for (idx in 1 until ops.size) {
                 val mate = ops[idx]
                 val rest = ArrayList<Int>(ops.size - 2)
@@ -1092,9 +1270,11 @@ object DheParser {
                             hasDiffVote = true
                         } else if (l1 != pl1) {
                             if (l1) {
-                                mixed.add(MixedCrossover(rAY, b1, Math.floorMod(prevB1 - prevCby, DheFormat.COORD_MODULUS)))
+                                val sd = Math.floorMod(prevB1 - prevCby, DheFormat.COORD_MODULUS)
+                                if (sd >= 58) mixed.add(MixedCrossover(rAY, b1, sd))
                             } else {
-                                mixed.add(MixedCrossover(prevRAY, prevB1, Math.floorMod(b1 - cby, DheFormat.COORD_MODULUS)))
+                                val sd = Math.floorMod(b1 - cby, DheFormat.COORD_MODULUS)
+                                if (sd >= 58) mixed.add(MixedCrossover(prevRAY, prevB1, sd))
                             }
                         }
                     }
@@ -1107,9 +1287,11 @@ object DheParser {
                             hasDiffVote = true
                         } else if (l2 != pl2) {
                             if (l2) {
-                                mixed.add(MixedCrossover(rAX, b2, Math.floorMod(prevB2 - prevCbx, DheFormat.COORD_MODULUS)))
+                                val sd = Math.floorMod(prevB2 - prevCbx, DheFormat.COORD_MODULUS)
+                                if (sd >= 58) mixed.add(MixedCrossover(rAX, b2, sd))
                             } else {
-                                mixed.add(MixedCrossover(prevRAX, prevB2, Math.floorMod(b2 - cbx, DheFormat.COORD_MODULUS)))
+                                val sd = Math.floorMod(b2 - cbx, DheFormat.COORD_MODULUS)
+                                if (sd >= 58) mixed.add(MixedCrossover(prevRAX, prevB2, sd))
                             }
                         }
                     }
@@ -1347,6 +1529,7 @@ object DheParser {
 
     /** Stage F: Evaluate verification checks against [DheFormat] thresholds and assign [DecodeConfidence]. */
     internal fun verifyAndBuildReport(
+        bytes: ByteArray,
         scanned: ScannedStream,
         solved: SolvedOpcodes,
         calibration: LongCalibration,
@@ -1408,6 +1591,9 @@ object DheParser {
             if (reasons.isEmpty()) DecodeConfidence.Verified else DecodeConfidence.LowConfidence(reasons)
         }
 
+        val colorCount = readUInt16LE(bytes, DheFormat.PALETTE_COUNT_OFFSET)
+        val paletteRgb = extractPaletteRgbInts(bytes, colorCount)
+
         return DecodeReport(
             streamStartOffset = scanned.head.streamStartOffset,
             hasEndRun = scanned.hasEndRun,
@@ -1421,8 +1607,40 @@ object DheParser {
             longSubB = calibration.longSubB,
             recordsDecoded = recognizedRecords,
             totalRecords = totalRecords,
-            confidence = confidence
+            confidence = confidence,
+            extractedProfile = ExtractedDheProfile(
+                biasY = scanned.head.biasY,
+                biasX = scanned.head.biasX,
+                anchorOpcode = scanned.head.anchorOpcode,
+                eofOpcode = scanned.eofOpcode,
+                ppStitch = solved.extractedTable.ppStitch,
+                pmStitch = solved.extractedTable.pmStitch,
+                mpStitch = solved.extractedTable.mpStitch,
+                mmStitch = solved.extractedTable.mmStitch,
+                ppJump = solved.extractedTable.ppJump,
+                pmJump = solved.extractedTable.pmJump,
+                mpJump = solved.extractedTable.mpJump,
+                mmJump = solved.extractedTable.mmJump,
+                sequinOpcodes = solved.extractedTable.sequinOpcodes,
+                colorChangeOpcodes = solved.extractedTable.colorChangeOpcodes,
+                longSubA = calibration.longSubA,
+                longSubB = calibration.longSubB,
+                headerTemplate = bytes.copyOfRange(0, scanned.head.streamStartOffset),
+                headerPaletteRgb = paletteRgb
+            )
         )
+    }
+
+    private fun extractPaletteRgbInts(bytes: ByteArray, colorCount: Int): IntArray {
+        val maxEntriesInFile = ((bytes.size - DheFormat.PALETTE_START_OFFSET) / 3).coerceAtLeast(0)
+        val entryCount = min(colorCount, maxEntriesInFile)
+        return IntArray(entryCount) { index ->
+            val offset = DheFormat.PALETTE_START_OFFSET + index * 3
+            val r = bytes[offset].toInt() and 0xFF
+            val g = bytes[offset + 1].toInt() and 0xFF
+            val b = bytes[offset + 2].toInt() and 0xFF
+            (r shl 16) or (g shl 8) or b
+        }
     }
 
     /** Formats up to 96 bytes starting at `0x538` (or offset 0 if smaller) as lowercase hex without attaching the full design. */

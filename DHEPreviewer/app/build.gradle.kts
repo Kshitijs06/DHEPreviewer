@@ -38,3 +38,12 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     testImplementation("junit:junit:4.13.2")
 }
+
+tasks.register<JavaExec>("generate-dhe-testfiles") {
+    group = "dhe"
+    description = "Generates DHE spike test files into ../generated/"
+    dependsOn("compileDebugUnitTestKotlin")
+    mainClass.set("com.example.dhepreviewer.encoder.GenerateDheTestFilesKt")
+    classpath = tasks.named<Test>("testDebugUnitTest").get().classpath
+    args("--samples=../../samples", "--out=../../generated")
+}
